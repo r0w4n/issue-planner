@@ -25,6 +25,7 @@ MAX_PAGES = 10
 MAX_RESPONSE_BYTES = 8_000_000
 API_TIMEOUT_SECONDS = 10
 MAX_GRAPH_ISSUES = 100
+COMMENT_BATCH_SIZE = 25
 RECOVERY_READ_DELAYS = (0, 1, 2, 4, 8)
 AMEND = "/planner amend"
 ANSWER = re.compile(r"/planner answer ([1-9][0-9]*)")
@@ -161,19 +162,34 @@ class GitHub:
             blockers, children, (raw["parent"] or {}).get("id"), author_id,
         )
 
-    def _read_comment_authority(self, raw):
-        app = raw.get("performed_via_github_app") or {}
-        user = raw.get("user") or {}
-        edited = raw["created_at"] != raw["updated_at"]
-        if user.get("id") == self.publisher["bot_id"] and raw["body"].startswith("<!-- issue-planner:"):
-            github = self.graphql(
-                """query($id:ID!) { node(id:$id) { ... on IssueComment {
-                  id lastEditedAt userContentEdits(first:1) { totalCount } } } }""",
-                {"id": raw["node_id"]},
-            )["node"]
-            require(github is not None, "trusted comment edit history is unreadable")
-            edited = edited or github["lastEditedAt"] is not None or github["userContentEdits"]["totalCount"] > 0
-        return Comment(raw["node_id"], user.get("id"), app.get("id"), edited, raw["body"])
+    def _read_comment_authorities(self, rows):
+        trusted_ids = [
+            row["node_id"] for row in rows if (row.get("user") or {}).get("id") == self.publisher["bot_id"]
+        ]
+        edits = {}
+        for start in range(0, len(trusted_ids), COMMENT_BATCH_SIZE):
+            ids = trusted_ids[start:start + COMMENT_BATCH_SIZE]
+            nodes = self.graphql(
+                """query($ids:[ID!]!) { nodes(ids:$ids) { ... on IssueComment {
+                  id body lastEditedAt userContentEdits(first:1) { totalCount } } } }""",
+                {"ids": ids},
+            )["nodes"]
+            require(all(node and "id" in node for node in nodes)
+                    and {node["id"] for node in nodes} == set(ids) and len(nodes) == len(ids),
+                    "trusted comment edit history is unreadable")
+            edits.update({node["id"]: node for node in nodes})
+        result = []
+        for row in rows:
+            identifier = row["node_id"]
+            app = row.get("performed_via_github_app") or {}
+            user = row.get("user") or {}
+            edited = row["created_at"] != row["updated_at"]
+            history = edits.get(identifier)
+            if history is not None:
+                require(history["body"] == row["body"], "trusted comment changed during read")
+                edited = edited or history["lastEditedAt"] is not None or history["userContentEdits"]["totalCount"] > 0
+            result.append(Comment(identifier, user.get("id"), app.get("id"), edited, row["body"]))
+        return result
 
     def _cursor_value(self, identifier, head):
         return {"repository": self.repository, "parent": identifier,
@@ -250,7 +266,7 @@ class GitHub:
         require(actual["node_id"] == pinned["id"] and self._trusted_cursor(actual, identifier) == wanted,
                 "journal cursor advance could not be confirmed")
 
-    def _requirements(self, parent, comment_rows, journal):
+    def _requirements(self, parent, comment_rows, journal, records):
         history = self.graphql(
             f"""query($id:ID!) {{ node(id:$id) {{ ... on Issue {{
               lastEditedAt {EDITS} closedByPullRequestsReferences(first:1,includeClosedPrs:false) {{
@@ -274,10 +290,11 @@ class GitHub:
         revisions.append(history["lastEditedAt"])
         hold = False
         trusted_clarifications = {}
+        authorities = {comment.id: comment for comment in records}
         for row in comment_rows:
             if not row["body"].startswith(f"{MARKER}manifest\n"):
                 continue
-            authority = self._read_comment_authority(row)
+            authority = authorities[row["node_id"]]
             if (authority.author_id != self.publisher["bot_id"] or authority.app_id != self.publisher["app_id"]
                     or authority.edited):
                 continue
@@ -326,11 +343,12 @@ class GitHub:
                 "only owner-authored issues can be planned")
         identifier = parent["node_id"]
         rows = list(self.pages(f"{self.issue_path}/comments"))
-        records = [self._read_comment_authority(row) for row in rows
-                   if row["body"].startswith("<!-- issue-planner:") and not row["body"].startswith(CURSOR)]
+        records = self._read_comment_authorities([
+            row for row in rows if row["body"].startswith("<!-- issue-planner:") and not row["body"].startswith(CURSOR)
+        ])
         journal = load_journal(self.repository, identifier, self.publisher, records)
         self._verify_cursor(identifier, rows, journal)
-        sources, revision, active = self._requirements(parent, rows, journal)
+        sources, revision, active = self._requirements(parent, rows, journal, records)
         pending = [identifier]
         issues = {}
         while pending:
@@ -369,7 +387,7 @@ class GitHub:
         if body.startswith(PREFIX):
             identifier = self.request(self.issue_path)["node_id"]
             rows = list(self.pages(f"{self.issue_path}/comments"))
-            records = [self._read_comment_authority(row) for row in rows if row["body"].startswith(PREFIX)]
+            records = self._read_comment_authorities([row for row in rows if row["body"].startswith(PREFIX)])
             journal = load_journal(self.repository, identifier, self.publisher, records)
             event = decode_record(body, "journal")
             require(event["previous"] == (journal.records[-1] if journal.records else None),

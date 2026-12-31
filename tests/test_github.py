@@ -90,3 +90,23 @@ class RecoveryReadTests(unittest.TestCase):
             self.assertEqual(api.find_children("identity", wait=True), ["child"])
         self.assertEqual(api._scan_children.call_count, 3)
         self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
+
+    def test_batch_still_detects_same_second_edits_and_unreadable_comments(self):
+        api = GitHub.__new__(GitHub)
+        api.publisher = PUBLISHER
+        rows = [
+            {"node_id": f"M{index}", "user": {"id": 22}, "performed_via_github_app": {"id": 21},
+             "created_at": "instant", "updated_at": "instant", "body": f"record {index}"}
+            for index in range(3)
+        ]
+        nodes = [
+            {"id": row["node_id"], "body": row["body"], "lastEditedAt": None if index != 1 else "instant",
+             "userContentEdits": {"totalCount": 0}}
+            for index, row in enumerate(rows)
+        ]
+        api.graphql = Mock(return_value={"nodes": nodes})
+        self.assertEqual([comment.edited for comment in api._read_comment_authorities(rows)], [False, True, False])
+        api.graphql.assert_called_once()
+        api.graphql.return_value = {"nodes": [*nodes[:2], None]}
+        with self.assertRaisesRegex(ContractError, "edit history is unreadable"):
+            api._read_comment_authorities(rows)
