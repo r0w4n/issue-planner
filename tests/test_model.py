@@ -114,6 +114,59 @@ class StreamTests(unittest.TestCase):
             self.assertEqual(model.output_used, 2400)
             self.assertEqual(model.output_reserved, 2400)
 
+    def test_completed_calls_settle_input_but_each_new_request_reserves_before_transport(self):
+        class CompletedStream(io.BytesIO):
+            headers = Message()
+
+        CompletedStream.headers["content-type"] = "text/event-stream"
+        transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
+        model = GoModel(MODEL, "key", session="fixture", transport=transport)
+        # Derive the single-request reservation from the same production
+        # payload so this stays valid if the instruction text changes.
+        from issue_planner.contract import canonical
+        from issue_planner.model import INSTRUCTION, TOOLS
+        one_request = len(canonical({
+            "model": MODEL.split("/", 1)[1], "input": [], "tools": TOOLS, "store": False,
+            "instructions": INSTRUCTION, "stream": True, "max_output_tokens": LIMITS.model_output_tokens_per_call,
+            "reasoning": {"effort": "low"},
+        })) + LIMITS.provider_framing_units
+        self.assertGreater(one_request, 200)
+        with patch("issue_planner.model.LIMITS", replace(LIMITS, aggregate_input_units=one_request + 200)):
+            self.assertEqual(model.call([]), [])
+            self.assertEqual(model.input_reserved, 200)
+            self.assertEqual(model.call([]), [])
+            with self.assertRaisesRegex(ContractError, "aggregate input budget exhausted"):
+                model.call([])
+        self.assertEqual(transport.call_count, 2)
+        self.assertEqual(model.input_used, 400)
+
+    def test_unverified_input_usage_keeps_conservative_reservation(self):
+        class Stream(io.BytesIO):
+            headers = Message()
+
+        Stream.headers["content-type"] = "text/event-stream"
+        model = GoModel(MODEL, "key", session="fixture",
+                        transport=lambda *_args, **_kwargs: Stream(sse({"type": "response.incomplete"})))
+        with self.assertRaisesRegex(ContractError, "did not complete"):
+            model.call([])
+        self.assertEqual(model.input_used, 0)
+        self.assertGreater(model.input_reserved, LIMITS.provider_framing_units)
+        self.assertEqual(model.output_reserved, LIMITS.model_output_tokens_per_call)
+
+    def test_provider_input_usage_above_reservation_fails_closed_without_settlement(self):
+        class Stream(io.BytesIO):
+            headers = Message()
+
+        Stream.headers["content-type"] = "text/event-stream"
+        response = terminal([])
+        response["response"]["usage"]["input_tokens"] = LIMITS.aggregate_input_units + 1
+        model = GoModel(MODEL, "key", session="fixture",
+                        transport=lambda *_args, **_kwargs: Stream(sse(response)))
+        with self.assertRaisesRegex(ContractError, "provider usage exceeds reserved bounds"):
+            model.call([])
+        self.assertEqual(model.input_used, 0)
+        self.assertGreater(model.input_reserved, LIMITS.provider_framing_units)
+
     def test_incomplete_call_keeps_its_full_output_reservation(self):
         class IncompleteStream(io.BytesIO):
             headers = Message()
@@ -271,6 +324,40 @@ class ExplorationTests(unittest.TestCase):
             self.assertEqual(analyse.main(), 1)
         self.assertIn("issue-planner analysis: model call budget exhausted", stderr.getvalue())
         self.assertEqual(provider.call_count, 16)
+
+    def test_analysis_runner_settles_input_across_tool_history_and_emits_proposal(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        proposal = {"outcome": "no_split", "derived_criteria": [],
+                    "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                             "evidence": "Run focused tests"}},
+                    "completion": {"integration_criterion": None}}
+
+        class CompletedStream(io.BytesIO):
+            headers = Message()
+
+        CompletedStream.headers["content-type"] = "text/event-stream"
+        output = lambda index: [{"type": "function_call", "name": "search", "call_id": str(index),
+                                 "arguments": json.dumps({"query": f"term{index}", "prefix": ""})}]
+        final = [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": json.dumps(proposal)}]}]
+        provider = Mock(side_effect=[CompletedStream(sse(terminal(item))) for item in
+                                     (output(0), output(1), final)])
+        checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=1)
+        checkout.call.side_effect = lambda *_args: "relevant evidence " + "x" * 3500
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.model.LIMITS", replace(LIMITS, aggregate_input_units=20_000)), \
+                patch("issue_planner.analyse.GoModel", side_effect=lambda _model, key, session:
+                      GoModel(MODEL, key, session=session, transport=provider)), \
+                patch("issue_planner.analyse.emit") as emitted, \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            status = analyse.main()
+        self.assertEqual(status, 0, stderr.getvalue())
+        self.assertEqual(provider.call_count, 3)
+        self.assertEqual(emitted.call_args.args[0], "proposal")
 
     def test_twenty_four_tool_calls_allowed_twenty_fifth_fails_closed(self):
         checkout = Checkout(str(self.path))

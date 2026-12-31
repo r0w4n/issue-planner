@@ -160,15 +160,16 @@ inspect likely code and direct/CLI tests, and leave a call for its final proposa
 It cannot run checkout code or shell commands or follow symlinks. The limits for
 calls, tool operations, bytes, input, output, estimated expenditure, idle time
 and elapsed time are defined in [`limits.py`](issue_planner/limits.py) and
-can be printed with `python3 -m issue_planner.limits`. Input reservation counts
-serialized request bytes plus protocol headroom as a conservative token bound;
-output is capped by the provider request. Each call reserves its full output
-maximum before transport; only an explicitly completed response with verified
-usage settles that call to reported output tokens. Interrupted, incomplete or
-unverifiable responses retain their full reservation and fail closed; the
-attempt-level expenditure reservation remains consumed. The aggregate output
-ceiling and the per-call ceiling do not change. Pricing uses conservative rates for
-this one explicit model; unknown models/prices, reported usage beyond quota,
+can be printed with `python3 -m issue_planner.limits`. Before each transport,
+input reserves serialized request bytes plus protocol headroom as a conservative
+token bound; output reserves the full per-call provider maximum. Only an
+explicitly completed response with valid provider usage no greater than these
+reservations settles that call's input and output to reported token counts.
+Interrupted, incomplete or unverifiable responses retain both full
+reservations and fail closed; the attempt-level expenditure reservation
+remains consumed. The aggregate input/output and per-call ceilings do not
+change. Pricing uses conservative rates for this one explicit model;
+unknown models/prices, reported usage beyond quota,
 and unclean terminal streams fail closed. An identical tool request returns
 its cached result with explicit repeat guidance, still consumes one of the
 finite tool calls and counts as no progress; it does not reread repository
@@ -214,6 +215,20 @@ model call fail closed before the corresponding operation/transport. Repository
 bytes, aggregate input/output, cost, wall time, no-progress, repeat handling,
 and every other limit remain unchanged. A fresh hosted calibration must
 establish whether the model can complete within these bounds.
+
+[Run 53035994954](https://github.com/r0w4n/central-integration/actions/runs/53035994954)
+inspected 69/234 paths, read 179,761/300,000 repository bytes and used 18/24
+tool calls. Its 16th attempted model call was rejected before transport by the
+unchanged 420,000-unit aggregate input bound; completed calls reported 90,485
+input and 1,167 output tokens and $0.053055 was reserved against $0.065.
+The gap reflects repeated conservative serialization of conversation history,
+not demonstrated need for a larger input or cost cap. Settle completed calls'
+input reservations to verified provider usage, exactly as with output; before
+each request reserve its *full* serialized size plus framing again and check
+the same aggregate input and estimated-cost ceilings. Incomplete or
+unverifiable calls keep their full reservation. No numerical ceiling, provider
+rate, checkout budget, model/tool-call count, or no-progress rule changes.
+Fresh hosted quality evidence remains required.
 
 ## Manifest v1
 
