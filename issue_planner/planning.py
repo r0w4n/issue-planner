@@ -16,6 +16,17 @@ from .validator import validate
 PUBLISH_SECONDS = 380
 
 
+def diagnostic(github, run, kind):
+    body = f"Issue planner run {run}: {kind}. See the workflow job log for the failure reason."
+    try:
+        comments = github.pages(f"{github.issue_path}/comments")
+        if not any(item["body"] == body and (item["user"] or {}).get("id") == github.publisher["bot_id"]
+                   for item in comments):
+            github.append_comment(body)
+    except (ContractError, OSError, ValueError, KeyError, TypeError):
+        print("issue-planner: unable to write issue diagnostic", file=sys.stderr)
+
+
 def emit(name, value):
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
         stream.write(f"{name}={json.dumps(value, ensure_ascii=True, separators=(',', ':'))}\n")
@@ -106,21 +117,22 @@ def main():
 
     signal.signal(signal.SIGALRM, expire)
     signal.alarm(PUBLISH_SECONDS)
+    github = None
+    run = None
     try:
         ticket = checked_ticket(os.environ.get("PLANNER_TICKET", ""))
+        run = int(os.environ["GITHUB_RUN_ID"])
         github = environment_github(ticket["issue"])
         if os.environ.get("PLANNER_ANALYSIS_RESULT") != "success":
-            try:
-                github.append_comment(
-                    "Issue planner: analysis did not complete with a publishable proposal. "
-                    "See the workflow job log. No authorised work was published by this run."
-                )
-            except ContractError:
-                print("issue-planner: unable to write analysis failure diagnostic", file=sys.stderr)
             raise ContractError("analysis failed or was interrupted before a proposal was available")
-        log_verdict(publish(github, ticket, os.environ.get("PLANNER_PROPOSAL"), run=int(os.environ["GITHUB_RUN_ID"])))
+        log_verdict(publish(github, ticket, os.environ.get("PLANNER_PROPOSAL"), run=run))
     except ContractError as error:
         print(f"issue-planner publisher: {error}", file=sys.stderr)
+        if github is not None:
+            signal.alarm(10)
+            diagnostic(github, run, "planning requires reconciliation")
+        else:
+            print("issue-planner: issue diagnostic unavailable without a publisher connection", file=sys.stderr)
         return 1
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         print("issue-planner publisher: missing or malformed publisher input", file=sys.stderr)

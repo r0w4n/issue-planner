@@ -29,7 +29,8 @@ class Checkout:
         self.bytes_read = 0
         self.calls = 0
         self.seen = set()
-        self.empty_calls = 0
+        self.results = set()
+        self.stalled_calls = 0
         self.inspected = set()
 
     def _tracked(self):
@@ -102,8 +103,10 @@ class Checkout:
             result = self._search(parameters["query"], parameters["prefix"])
         else:
             raise ContractError("unknown model exploration tool")
-        self.empty_calls = self.empty_calls + 1 if not result else 0
-        require(self.empty_calls < LIMITS.no_progress_calls, "exploration made no progress")
+        repeated = not result or result in self.results
+        self.stalled_calls = self.stalled_calls + 1 if repeated else 0
+        self.results.add(result)
+        require(self.stalled_calls < LIMITS.no_progress_calls, "exploration made no progress")
         return result
 
     def _search(self, query, prefix):

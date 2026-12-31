@@ -126,8 +126,8 @@ class ExplorationTests(unittest.TestCase):
         source = requirements("Example", "- [ ] Keep the example working")
         identifier, criterion = next(iter(owner_criteria(source).items()))
         bad = {
-            "outcome": "no_split", "criteria": [{"id": identifier, "text": criterion}],
-            "coverage": {identifier: {"owner": "parent", "contributors": [], "evidence": "Run tests"}},
+            "outcome": "no_split", "derived_criteria": [],
+            "coverage": {"owner-1": {"owner": "parent", "contributors": [], "evidence": "Run tests"}},
             "completion": {"integration_criterion": None}, "labels": ["ai-task"],
         }
         with self.assertRaisesRegex(ContractError, "unexpected"):
@@ -141,4 +141,19 @@ class ExplorationTests(unittest.TestCase):
                 {"type": "output_text", "text": json.dumps(bad)},
             ]}],
         ]
-        self.assertEqual(explore(model, checkout, source), bad)
+        expected = {
+            "outcome": "no_split", "criteria": [{"id": identifier, "text": criterion}],
+            "coverage": {identifier: bad["coverage"]["owner-1"]},
+            "completion": {"integration_criterion": None},
+        }
+        self.assertEqual(explore(model, checkout, source), expected)
+
+    def test_owner_aliases_must_be_covered_and_cannot_be_overridden(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        raw = {"outcome": "no_split", "derived_criteria": [], "coverage": {},
+               "completion": {"integration_criterion": None}}
+        with self.assertRaisesRegex(ContractError, "invalid proposal coverage"):
+            _proposal(json.dumps(raw), source, {"app.py"})
+        raw["derived_criteria"] = [{"id": "owner-1", "text": "Replace the owner's requirements"}]
+        with self.assertRaisesRegex(ContractError, "invalid derived criterion"):
+            _proposal(json.dumps(raw), source, {"app.py"})

@@ -10,6 +10,8 @@ from .planning import checked_ticket, emit
 
 
 def main():
+    model = None
+    checkout = None
     try:
         require(os.environ.get("GITHUB_RUN_ATTEMPT") == "1", "analysis cannot rerun a spent reservation")
         require("PLANNER_APP_TOKEN" not in os.environ, "analysis unexpectedly received publisher credentials")
@@ -21,16 +23,18 @@ def main():
             checkout = Checkout(os.environ["PLANNER_CHECKOUT"])
         proposal = explore(model, checkout, ticket["sources"])
         emit("proposal", proposal)
-        print(f"Analysis: {len(checkout.paths)} tracked readable paths; {len(checkout.inspected)} inspected; "
-              f"{checkout.bytes_read} repository bytes; {checkout.calls} tool calls; {model.calls} model calls; "
-              f"{model.input_used} input and {model.output_used} output tokens; "
-              f"{model.estimated_cost()} microdollars reserved.")
     except ContractError as error:
         print(f"issue-planner analysis: {error}", file=sys.stderr)
         return 1
     except (OSError, KeyError, TypeError, AttributeError, ValueError):
         print("issue-planner analysis: malformed proposal, provider response or checkout data", file=sys.stderr)
         return 1
+    finally:
+        if model is not None and checkout is not None:
+            print(f"Analysis: {len(checkout.paths)} tracked readable paths; {len(checkout.inspected)} inspected; "
+                  f"{checkout.bytes_read} repository bytes; {checkout.calls} tool calls; {model.calls} model calls; "
+                  f"{model.input_used} input and {model.output_used} output tokens; "
+                  f"{model.estimated_cost()} microdollars reserved.")
     return 0
 
 
