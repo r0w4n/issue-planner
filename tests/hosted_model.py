@@ -10,6 +10,7 @@ from issue_planner.runner import positive
 
 
 TITLE = "Issue planner real-model canary: signed batch classification"
+CALIBRATION_TITLE = "Issue planner real-model canary: repository-scale calibration"
 PREFIX = "Planning-only canary fixture. No implementation or delivery is requested by this issue."
 
 
@@ -18,14 +19,16 @@ def main():
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
             event = strict_json(stream.read(2_000_001))
         owner = positive(os.environ.get("PLANNER_OWNER_ID"), "owner user ID")
+        command = event["inputs"]["command"]
         require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
                 and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
-                and event["sender"]["id"] == owner and event["inputs"]["command"] == "model-confirm",
+                and event["sender"]["id"] == owner and command in ("model-confirm", "model-calibrate"),
                 "canary requires an original explicit owner dispatch")
         issue = positive(event["inputs"].get("issue_number"), "canary issue number")
         github = environment_github(issue)
         parent = github.request(github.issue_path)
-        require(parent["title"] == TITLE and (parent["body"] or "").startswith(PREFIX)
+        title = TITLE if command == "model-confirm" else CALIBRATION_TITLE
+        require(parent["title"] == title and (parent["body"] or "").startswith(PREFIX)
                 and not parent["labels"], "not the isolated real-model fixture")
         run = positive(os.environ.get("GITHUB_RUN_ID"), "run ID")
         ticket = confirm(github, owner, run)

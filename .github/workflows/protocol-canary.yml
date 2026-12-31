@@ -15,6 +15,12 @@ on:
       model:
         type: string
         required: true
+      calibration-repository:
+        type: string
+        required: true
+      calibration-sha:
+        type: string
+        required: true
     secrets:
       app-id:
         required: true
@@ -65,7 +71,7 @@ jobs:
         run: python3 -u -m tests.hosted_protocol
 
   reserve-model:
-    if: ${{ inputs.command == 'model-confirm' }}
+    if: ${{ inputs.command == 'model-confirm' || inputs.command == 'model-calibrate' }}
     name: Reserve isolated real-model fixture
     runs-on: ubuntu-latest
     timeout-minutes: 8
@@ -97,7 +103,7 @@ jobs:
 
   model:
     needs: reserve-model
-    if: ${{ needs.reserve-model.outputs.ticket != '' }}
+    if: ${{ inputs.command == 'model-confirm' && needs.reserve-model.outputs.ticket != '' }}
     uses: ./.github/workflows/execute-plan.yml
     with:
       ticket: ${{ needs.reserve-model.outputs.ticket }}
@@ -108,3 +114,37 @@ jobs:
       app-id: ${{ secrets.app-id }}
       app-private-key: ${{ secrets.app-private-key }}
       opencode-go-api-key: ${{ secrets.opencode-go-api-key }}
+
+  calibration:
+    name: Calibrate Savant exploration on a representative repository
+    needs: reserve-model
+    if: ${{ inputs.command == 'model-calibrate' && needs.reserve-model.outputs.ticket != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: planner
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.calibration-repository }}
+          ref: ${{ inputs.calibration-sha }}
+          path: consumer
+          persist-credentials: false
+      - id: infer
+        name: Stream with production tools and limits
+        working-directory: planner
+        env:
+          PLANNER_MODEL: ${{ inputs.model }}
+          PLANNER_TICKET: ${{ needs.reserve-model.outputs.ticket }}
+          PLANNER_CHECKOUT: ${{ github.workspace }}/consumer
+          OPENCODE_GO_API_KEY: ${{ secrets.opencode-go-api-key }}
+        run: python3 -u -m issue_planner.analyse
+      - name: Check calibration proposal quality
+        working-directory: planner
+        env:
+          PLANNER_PROPOSAL: ${{ steps.infer.outputs.proposal }}
+        run: python3 -u -m tests.calibration_quality
