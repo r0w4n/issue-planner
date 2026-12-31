@@ -157,3 +157,30 @@ class ExplorationTests(unittest.TestCase):
         raw["derived_criteria"] = [{"id": "owner-1", "text": "Replace the owner's requirements"}]
         with self.assertRaisesRegex(ContractError, "invalid derived criterion"):
             _proposal(json.dumps(raw), source, {"app.py"})
+
+    def test_code_display_is_escaped_but_admin_syntax_is_rejected(self):
+        sources = requirements("T", "")
+        prompt = {"outcome": "needs_clarification", "questions": ["Accept [+] and values < 0?"]}
+        checked = _proposal(json.dumps(prompt), sources, {"app.py"})
+        self.assertEqual(checked["questions"], ["Accept &#91;+&#93; and values &lt; 0?"])
+        for value in ("Apply @owner", "<!-- hidden command -->", "Fixes #12", "::warning::unsafe"):
+            prompt["questions"] = [value]
+            with self.subTest(value=value), self.assertRaises(ContractError):
+                _proposal(json.dumps(prompt), sources, {"app.py"})
+
+    def test_schema_correction_is_bounded_and_cannot_publish_bad_output(self):
+        checkout = Checkout(str(self.path))
+        source = requirements("Example", "")
+        model = Mock()
+        model.end = time.monotonic() + 20
+        invalid = [{"type": "message", "role": "assistant", "content": [
+            {"type": "output_text", "text": '{"outcome":"split","labels":["unsafe"]}'},
+        ]}]
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "read", "call_id": "one", "arguments": '{"path":"app.py"}'}],
+            invalid,
+            invalid,
+        ]
+        with self.assertRaisesRegex(ContractError, "unexpected or missing fields"):
+            explore(model, checkout, source)
+        self.assertEqual(model.call.call_count, 3)

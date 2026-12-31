@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import signal
 import time
 from contextlib import contextmanager
@@ -208,12 +209,16 @@ def _proposal(raw, sources, paths):
             key = criterion["id"]
             require(isinstance(key, str) and key.startswith("derived-") and key not in translations
                     and isinstance(criterion["text"], str), "duplicate or invalid derived criterion identifier")
-            identifier = criterion_id("derived", criterion["text"])
+            candidate = _plain_generated(criterion["text"])
+            identifier = criterion_id("derived", candidate)
             translations[key] = identifier
-            criteria.append({"id": identifier, "text": criterion["text"]})
+            criteria.append({"id": identifier, "text": candidate})
         proposal["criteria"] = criteria
         coverage = proposal.get("coverage")
         require(type(coverage) is dict and coverage.keys() == translations.keys(), "invalid proposal coverage")
+        for entry in coverage.values():
+            fields(entry, "owner", "contributors", "evidence")
+            entry["evidence"] = _plain_generated(entry["evidence"])
         proposal["coverage"] = {translations[key]: value for key, value in coverage.items()}
         completion = proposal.get("completion")
         fields(completion, "integration_criterion")
@@ -221,8 +226,30 @@ def _proposal(raw, sources, paths):
         if key is not None:
             require(isinstance(key, str) and key in translations, "invalid integration criterion")
             completion["integration_criterion"] = translations[key]
+        for item in proposal.get("slices", ()):
+            for field in ("outcome", "validation"):
+                item[field] = _plain_generated(item[field])
+            for field in ("acceptance", "constraints", "exclusions"):
+                require(type(item[field]) is list, "generated issue field must be a list")
+                item[field] = [_plain_generated(value) for value in item[field]]
+            require(type(item["depends_on"]) is dict, "generated dependencies must be an object")
+            item["depends_on"] = {key: _plain_generated(value) for key, value in item["depends_on"].items()}
+    if proposal.get("outcome") == "needs_clarification":
+        require(type(proposal.get("questions")) is list, "clarification questions must be a list")
+        proposal["questions"] = [_plain_generated(value) for value in proposal["questions"]]
     validate_proposal(proposal, sources, paths)
     return proposal
+
+
+def _plain_generated(value):
+    require(isinstance(value, str), "generated display text must be a string")
+    require(not re.search(r"<(?:!--|/?[a-zA-Z][^>\n]*>|[!?])", value),
+            "generated text contains HTML or control markers")
+    # Markdown decodes these as display characters after recognising syntax.
+    # Keep programming examples legible without producing raw link or markup
+    # delimiters. Mentions and issue-closing syntax still fail publisher policy.
+    return value.translate(str.maketrans({"&": "&amp;", "[": "&#91;", "]": "&#93;",
+                                         "<": "&lt;", ">": "&gt;"}))
 
 
 def _owner_aliases(sources):
@@ -241,6 +268,7 @@ def explore(model, checkout, sources):
         }]},
     ]
     ids = set()
+    corrections = 0
     while True:
         require(time.monotonic() < model.end, "model wall-clock bound reached")
         output = model.call(conversation)
@@ -253,7 +281,18 @@ def explore(model, checkout, sources):
             ]
             require(checkout.calls > 0 and checkout.inspected and len(texts) == 1,
                     "model did not inspect the checkout or return a single proposal")
-            return _proposal(texts[0], sources, checkout.paths)
+            try:
+                return _proposal(texts[0], sources, checkout.paths)
+            except ContractError as error:
+                if corrections >= LIMITS.proposal_corrections:
+                    raise
+                corrections += 1
+                conversation.append({"role": "user", "content": [{
+                    "type": "input_text",
+                    "text": f"Deterministic proposal check failed: {error}. "
+                            "Return corrected complete JSON using the required aliases and plain text.",
+                }]})
+                continue
         for call in calls:
             identifier = call.get("call_id")
             require(isinstance(identifier, str) and 0 < len(identifier) <= 128 and identifier not in ids,

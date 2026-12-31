@@ -17,6 +17,7 @@ class Limits:
     tree_paths: int = 8_000
     tree_bytes: int = 2_000_000
     no_progress_calls: int = 3
+    proposal_corrections: int = 1
     inactivity_seconds: int = 35
     wall_seconds: int = 260
     model_output_tokens_per_call: int = 6_000
