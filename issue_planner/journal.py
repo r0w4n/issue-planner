@@ -26,6 +26,7 @@ class Attempt:
     stage_digest: str | None = None
     stage: dict | None = None
     children: dict = field(default_factory=dict)
+    edges: dict = field(default_factory=dict)
     manifest: dict | None = None
 
 
@@ -124,6 +125,15 @@ def _transition(attempt, action, data):
         attempt.generation = replace(generation, proposal=digest(data["proposal"]))
     elif action in ("child_intent", "child_found"):
         _child_transition(attempt, action, data)
+    elif action in ("edge_intent", "edge_found"):
+        fields(data, "issue", "blocker")
+        edge = (data["issue"], data["blocker"])
+        require(attempt.manifest is None and edge[0] in attempt.children.values(),
+                "dependency operation outside staged children")
+        node_id(edge[1])
+        require(attempt.edges.get(edge) is (None if action == "edge_intent" else False),
+                "duplicate dependency intent or unexpected receipt")
+        attempt.edges[edge] = action == "edge_found"
     elif action == "manifest_intent":
         fields(data, "manifest")
         require(attempt.stage is not None and generation.manifest_digest is None,

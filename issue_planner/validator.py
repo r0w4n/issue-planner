@@ -144,7 +144,7 @@ def _readiness(issue, issues):
 
 
 def _validate(snapshot):
-    require(snapshot.complete, "authoritative snapshot is incomplete")
+    require(snapshot.complete is True, "authoritative snapshot is incomplete")
     records, forged = _manifest_records(snapshot)
     _check_history(snapshot, records)
     if not snapshot.history:
