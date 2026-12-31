@@ -309,6 +309,27 @@ the [App-authored manifest](https://github.com/r0w4n/central-integration/issues/
 the independent validator found three authorised children with no labels and
 held the dependent slices behind their native blockers.
 
+The fresh [real-model publication run](https://github.com/r0w4n/central-integration/actions/runs/53025306813)
+also completed against the small arithmetic checkout: 3 inspected paths,
+5,509 repository bytes, 3 tool calls, 2 model calls, 4,017 input and 2,285
+output tokens, with $0.008923 conservatively reserved. The
+[App-authored manifest](https://github.com/r0w4n/central-integration/issues/140#issuecomment-8263611025)
+independently validated three authorised, unlabelled children; only the
+unblocked first slice was ready.
+
+Repository-scale calibration remains **unverified**. On the pinned 234-path
+Pallets Click checkout, [run 53028925863](https://github.com/r0w4n/central-integration/actions/runs/53028925863)
+reached 65 inspected files, 285,000 bytes and six model calls, but stopped at
+the aggregate output reservation despite only 569 reported output tokens.
+The completed-call accounting fix above leaves numeric limits unchanged.
+The fresh [run 53030090325](https://github.com/r0w4n/central-integration/actions/runs/53030090325)
+passed that earlier bound, then stopped on an identical repeated exploration
+request after 65 files, 248,213 bytes, 10 tool calls, six model calls,
+47,653 input and 534 output tokens. Repeated requests remain rejected rather
+than consuming further model budget; the quality gate was not reached. This
+realistic repository-scale calibration is release-blocking under issue #1:
+the successful small-checkout publication does not replace it.
+
 ## Development
 
 ```sh
