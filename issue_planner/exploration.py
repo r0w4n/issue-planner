@@ -116,9 +116,15 @@ class Checkout:
     def _search(self, query, prefix):
         require(isinstance(query, str) and 1 <= len(query) <= LIMITS.search_query,
                 "invalid literal search query")
-        require(isinstance(prefix, str) and (not prefix or visible_path(prefix)), "invalid search prefix")
+        require(isinstance(prefix, str), "invalid search prefix")
+        # Directory prefixes commonly arrive with a trailing separator. Accept
+        # one canonical trailing slash while keeping the underlying path
+        # subject to the same traversal and sensitive-path checks as reads.
+        directory = prefix[:-1] if prefix.endswith("/") else prefix
+        require(not prefix.endswith("//") and (not prefix or (directory and visible_path(directory))),
+                "invalid search prefix")
         paths = sorted(path for path in self.paths
-                       if not prefix or path == prefix or path.startswith(prefix + "/"))
+                       if not directory or path == directory or path.startswith(directory + "/"))
         needle = query.casefold()
         matches = [path for path in paths if needle in path.casefold()]
         if matches:
@@ -131,7 +137,7 @@ class Checkout:
         for index, path in enumerate(paths):
             if index >= LIMITS.search_scan_files or self.bytes_read == end:
                 hits.append(f"Content scan capped at {min(index, LIMITS.search_scan_files)} files "
-                            f"for {query!r} under {prefix or 'the checkout'}. "
+                            f"for {query!r} under {directory or 'the checkout'}. "
                             "Narrow the prefix or read a candidate file.")
                 return "\n".join(hits)
             content = self._text(self._read(path, min(LIMITS.search_file_bytes, end - self.bytes_read)))

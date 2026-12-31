@@ -142,6 +142,9 @@ class ExplorationTests(unittest.TestCase):
             (self.path / f"docs{number:02d}.md").write_text("other content\n" * 400, encoding="utf-8")
         (self.path / "src").mkdir()
         (self.path / "src" / "formatting.py").write_text("def write_dl():\n    pass\n", encoding="utf-8")
+        (self.path / "src" / "click").mkdir()
+        (self.path / "src" / "click" / "core.py").write_text(
+            "def calculate_term_width():\n    return 42\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(self.path), "add", "."], check=True)
         subprocess.run(["git", "-C", str(self.path), "-c", "user.email=test@example.com",
                         "-c", "user.name=Fixture", "commit", "-qm", "large tree"], check=True)
@@ -163,6 +166,17 @@ class ExplorationTests(unittest.TestCase):
             self.assertIn("Content scan capped", checkout.call("search", {"query": query, "prefix": ""}))
         self.assertEqual(checkout.calls, 3)
         self.assertEqual(checkout.stalled_calls, 0)
+
+    def test_search_accepts_one_trailing_slash_on_directory_prefix(self):
+        checkout = self._large_checkout()
+        self.assertIn(
+            "src/click/core.py: def calculate_term_width",
+            checkout.call("search", {"query": "calculate_term_width", "prefix": "src/click/"}),
+        )
+        with self.assertRaisesRegex(ContractError, "invalid search prefix"):
+            checkout.call("search", {"query": "calculate_term_width", "prefix": "src/click//"})
+        with self.assertRaisesRegex(ContractError, "invalid search prefix"):
+            checkout.call("search", {"query": "calculate_term_width", "prefix": "/"})
 
     def test_model_must_inspect_and_cannot_choose_administrative_fields(self):
         checkout = Checkout(str(self.path))
