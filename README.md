@@ -4,11 +4,10 @@ Standalone GitHub issue planner. The contract is specified in [issue #1](https:/
 
 ## Release status
 
-This revision contains the contract, deterministic publication protocol and
-readiness feasibility workflow. The workflow observes native transitions,
-accepts explicit owner confirmation, reconciles observable invalidation, and
-records readiness. It does not yet run model inference or publish plans on
-GitHub. Hosted and real-model acceptance are release blockers.
+The workflow observes native readiness, accepts explicit owner confirmation
+where transition currency is unproven, and publishes validated plans through
+the dedicated App. See the [acceptance issue](https://github.com/r0w4n/issue-planner/issues/1)
+for release status.
 
 ## Readiness canary installation
 
@@ -24,12 +23,13 @@ persisting checkout credentials. The App token is restricted to the caller's
 repository; no publisher credentials are passed to analysis.
 
 Use a thin default-branch caller with `issues: [status_changed]` and explicit
-`workflow_dispatch` inputs `issue_number` (string) and `command` (`confirm`
-or `inspect`). Pass `owner-id`, `todo-id`, and `model`, and map all three
+`workflow_dispatch` inputs `issue_number` (string), `command` (`confirm`,
+`inspect`, `recover` or `replan`) and optional `retained_children` (string).
+Pass `owner-id`, `todo-id`, and `model`, and map all three
 secrets (`app-id`, `app-private-key`, `opencode-go-api-key`) by name; do not
 inherit secrets. No inferred model or fallback is used. Savant on OpenCode Go,
-`opencode-go/subq-savant-1.5`, is the sole intended initial provider/model;
-the feasibility job does not receive its key or perform inference.
+`opencode-go/subq-savant-1.5`, is the sole initial provider/model.
+Only analysis receives the provider secret.
 
 Read the immutable personal owner ID from the repository owner object. Discover
 the exact numeric native Todo ID by comparing an explicitly moved fixture's
@@ -48,8 +48,18 @@ reusable workflow ref again; rerunning an individual or failed job reuses that
 reusable workflow commit from the original attempt. Neither rerun establishes
 new readiness. A fresh owner `confirm` dispatch can record evidence while the
 issue remains in Todo; `inspect` checks existing records and observable
-invalidation. Manual dispatch on a non-default branch is rejected. Reconciliation
-in this feasibility revision is owner-dispatched; there is no scheduled sweep.
+invalidation. `recover` explicitly confirms the current Todo staging attempt
+and resumes its exact durable proposal. Manual dispatch in the production
+caller on a non-default branch is rejected. Reconciliation is owner-dispatched;
+there is no scheduled sweep.
+
+To replace a published plan, detach and retain all former children before
+dispatching `replan` with their immutable node IDs separated by spaces in
+`retained_children`. The authenticated dispatch and complete retained child
+list are recorded on the new generation. Invalidation is irreversible even
+if replacement fails. For a clarification, add an owner answer or amend the
+requirements and dispatch `confirm` while the issue remains in Todo. A repeated
+confirmation on unchanged requirements does not repeat an inference.
 
 Native status changes can be automatic or stale. In a
 [live REST/GraphQL probe of #117](https://github.com/r0w4n/central-integration/issues/117#issuecomment-8250312427),
@@ -86,6 +96,30 @@ Post corrections as new comments. Edited commands and non-owner issue edits
 require reconciliation. The parent title and body are authoritative, followed
 by amendments in creation order, then answers in creation order. Ordinary
 discussion and priority changes do not enter the effective requirements.
+
+## Model execution and bounds
+
+The preflight job durably binds the exact requirements, base commit and current
+owner confirmation to one expenditure reservation before handing an analysis
+ticket to the model job. A failed or cancelled analysis consumes that
+reservation. A rerun, recovery, or new dispatch on the unchanged request
+cannot spend it again. Publication independently validates the ticket, live
+state, the proposal, and any named paths against the trusted base Git tree.
+It checks out only planner code and receives no model credentials.
+
+Analysis uses streaming OpenCode Go Responses API calls, only literal search
+and bounded text reads of regular files tracked at the recorded commit. It
+cannot run checkout code or shell commands or follow symlinks. The limits for
+calls, tool operations, bytes, input, output, estimated expenditure, idle time
+and elapsed time are defined in [`limits.py`](issue_planner/limits.py) and
+can be printed with `python3 -m issue_planner.limits`. Input reservation counts
+serialized request bytes plus protocol headroom as a conservative token bound;
+output is capped by the provider request. Pricing uses conservative rates for
+this one explicit model; unknown models/prices, reported usage beyond quota,
+unclean terminal streams, repeated identical tool operations, and a sequence
+of empty exploration calls fail closed. Transport failures are not retried
+automatically. Provider errors and bounds appear in the job log without
+printing prompts, credentials, or raw provider errors.
 
 ## Manifest v1
 
@@ -134,6 +168,12 @@ The equivalent CLI reads one JSON `Snapshot` from standard input:
 ```sh
 python3 -m issue_planner validate-snapshot < authenticated-snapshot.json
 ```
+
+For direct GitHub validation, run `validate-issue OWNER/REPO NUMBER` with a
+read-capable `GH_TOKEN` and explicitly configured `--owner-id`, `--todo-id`,
+`--app-id`, `--installation-id` and `--app-slug`. Supply publisher identities
+from your trusted installation configuration. This command does not need a
+planner App private key or model secret and cannot publish.
 
 `Snapshot`, `Issue`, `Comment`, and `Generation` are defined in
 [`validator.py`](issue_planner/validator.py). A snapshot must be collected
@@ -197,6 +237,15 @@ The GitHub adapter's API ceilings are defined in
 [`github.py`](issue_planner/github.py); oversized, partial or unprovable
 reads stop the workflow with a diagnostic. The workflow preflight has an
 internal wall-clock limit defined in [`runner.py`](issue_planner/runner.py).
+
+The model-free hosted publication run recovered a child that GitHub accepted
+before it became visible to the first read, then published an
+[App-authored manifest](https://github.com/r0w4n/central-integration/issues/121#issuecomment-8251209877).
+An independent GitHub validator reported Alpha ready and Beta blocked on
+the native edge. In the [cancelled Actions run](https://github.com/r0w4n/central-integration/actions/runs/52946885083),
+one child was created and the validator authorised zero work. Explicit
+[recovery](https://github.com/r0w4n/central-integration/actions/runs/52947285252)
+reused that child and published the [complete generation](https://github.com/r0w4n/central-integration/issues/120#issuecomment-8251312413).
 
 ## Development
 

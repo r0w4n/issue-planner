@@ -22,6 +22,8 @@ ENV = {
 class ActionsFixture(GitHubFixture):
     default_branch = "main"
     issue_path = "/repos/example/repo/issues/1"
+    number = 1
+    todo = 3
 
     def request(self, path):
         if path != self.issue_path:
@@ -50,11 +52,13 @@ def confirmation(actor=OWNER):
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.github = ActionsFixture()
+        self.tickets = []
 
     def dispatch(self, event_name, event, env=ENV):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            dispatch(event_name, event, env, connect=lambda _: self.github)
+            dispatch(event_name, event, env, connect=lambda _: self.github,
+                     write_ticket=lambda key, value: self.tickets.append((key, value)))
         return output.getvalue()
 
     def test_matching_late_event_does_not_prove_current_period(self):
@@ -79,13 +83,22 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(self.github.writes)
         self.assertIn("Ignored", self.dispatch("workflow_dispatch", confirmation(123)))
         self.assertFalse(self.github.writes)
-        self.assertIn("Owner readiness stored", self.dispatch("workflow_dispatch", confirmation()))
-        self.assertEqual(self.github.writes, ["attempt"])
+        self.assertIn("Owner readiness and one expenditure reservation stored",
+                      self.dispatch("workflow_dispatch", confirmation()))
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
+        self.assertEqual(len(self.tickets), 1)
         attempt = self.github.journal().current
         self.assertEqual(attempt.readiness["owner"], OWNER)
-        self.assertFalse(attempt.budget_reserved)
+        self.assertTrue(attempt.budget_reserved)
         self.dispatch("workflow_dispatch", confirmation(), rerun)
-        self.assertEqual(self.github.writes, ["attempt"])
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
+        self.assertEqual(len(self.tickets), 1)
+
+    def test_reconciliation_never_reserves_again_after_lost_inference(self):
+        self.dispatch("workflow_dispatch", confirmation())
+        with self.assertRaisesRegex(ContractError, "expenditure will not be repeated"):
+            self.dispatch("workflow_dispatch", confirmation(), {**ENV, "GITHUB_RUN_ID": "722"})
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
 
     def test_evidence_from_nondefault_branch_cannot_authorise(self):
         with self.assertRaisesRegex(ContractError, "default branch"):

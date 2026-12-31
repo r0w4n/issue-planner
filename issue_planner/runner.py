@@ -6,8 +6,9 @@ import re
 import signal
 import sys
 
-from .contract import ContractError, digest, require, strict_json
+from .contract import ContractError, digest, node_id, require, strict_json
 from .github import CHILD_MARKER, environment_github
+from .planning import confirm, emit, log_verdict
 from .protocol import Planner
 from .validator import validate
 
@@ -52,7 +53,7 @@ def evidence(event, parent):
     }
 
 
-def dispatch(event_name, event, env, connect=environment_github):
+def dispatch(event_name, event, env, connect=environment_github, write_ticket=emit):
     owner = positive(env.get("PLANNER_OWNER_ID"), "owner user ID")
     todo = positive(env.get("PLANNER_TODO_ID"), "Todo status ID")
     actor = event.get("sender", {}).get("id")
@@ -70,7 +71,7 @@ def dispatch(event_name, event, env, connect=environment_github):
             return
         number = positive(event["inputs"].get("issue_number"), "issue number")
         command = event["inputs"].get("command")
-        require(command in ("confirm", "inspect"), "unsupported owner dispatch command")
+        require(command in ("confirm", "inspect", "recover", "replan"), "unsupported owner dispatch command")
     else:
         raise ContractError("unsupported workflow trigger")
 
@@ -114,20 +115,25 @@ def dispatch(event_name, event, env, connect=environment_github):
         require(result.validity != "invalid", result.reason)
         return
 
-    require(live.ready, "owner confirmation requires a live open issue in the configured Todo status")
+    if command == "recover":
+        require(live.ready, "owner recovery requires a live open issue in the configured Todo status")
+        log_verdict(planner.stage_and_publish())
+        return
     run = positive(env.get("GITHUB_RUN_ID"), "run ID")
-    requirements = digest(live.snapshot.sources)
-    readiness = {
-        "owner": owner, "method": "owner_confirmation", "decision": None,
-        "evidence": digest([live.snapshot.repository, live.snapshot.parent, owner, run,
-                            requirements, live.snapshot.revision, todo]),
-        "period": live.period,
-    }
-    saved = planner.prepare(
-        readiness, github.default_sha(), expected_requirements=requirements,
-        expected_revision=live.snapshot.revision,
-    )
-    print("Owner readiness stored before inference" if saved else "Existing readiness attempt retained")
+    decision = None
+    if command == "replan":
+        children = event["inputs"].get("retained_children", "").split()
+        require(len(children) <= 8 and len(children) == len(set(children)), "invalid retained child list")
+        for child in children:
+            node_id(child)
+        decision = {"evidence": digest([live.snapshot.parent, owner, run, sorted(children)]), "children": sorted(children)}
+    initial = planner._read()
+    require(initial[0].snapshot.revision == live.snapshot.revision
+            and initial[0].snapshot.sources == live.snapshot.sources,
+            "requirements changed while recording readiness")
+    ticket = confirm(github, owner, run, decision=decision, initial=initial)
+    if ticket is not None:
+        write_ticket("ticket", ticket)
 
 
 def main():

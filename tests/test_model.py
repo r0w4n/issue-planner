@@ -1,0 +1,135 @@
+import io
+import json
+import subprocess
+import tempfile
+import time
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
+
+from issue_planner.contract import ContractError, owner_criteria, requirements
+from issue_planner.exploration import Checkout
+from issue_planner.limits import LIMITS, MODEL
+from issue_planner.model import GoModel, _proposal, explore, response_stream
+
+
+def sse(value):
+    return f"data: {json.dumps(value)}\n\n".encode()
+
+
+def terminal(output):
+    return {"type": "response.completed", "response": {
+        "status": "completed", "output": output,
+        "usage": {"input_tokens": 200, "output_tokens": 400},
+    }}
+
+
+class StreamTests(unittest.TestCase):
+    def read(self, *frames):
+        return response_stream(io.BytesIO(b"".join(frames)), time.monotonic() + 20)
+
+    def test_valid_looking_json_in_a_truncated_stream_is_never_a_proposal(self):
+        delta = sse({"type": "response.output_text.delta", "delta": '{"outcome":"no_split"}'})
+        with self.assertRaisesRegex(ContractError, "without a completed response"):
+            self.read(delta)
+        with self.assertRaisesRegex(ContractError, "did not complete"):
+            self.read(delta, sse({"type": "response.incomplete"}))
+        self.assertEqual(self.read(delta, sse(terminal([])))["status"], "completed")
+
+    def test_provider_inactivity_and_stream_size_bounds_fail_closed(self):
+        elapsed = iter([0, 100, 100])
+        with self.assertRaisesRegex(ContractError, "inactivity"):
+            response_stream(io.BytesIO(b""), 300, clock=lambda: next(elapsed))
+        with patch("issue_planner.model.LIMITS", replace(LIMITS, stream_line_bytes=8)):
+            with self.assertRaisesRegex(ContractError, "byte limit"):
+                self.read(sse(terminal([])))
+
+    def test_transient_http_error_cannot_loop_or_expose_provider_content(self):
+        transport = Mock(side_effect=HTTPError("url", 503, "secret provider details", {}, None))
+        model = GoModel(MODEL, "secret-key", transport=transport)
+        with self.assertRaisesRegex(ContractError, "OpenCode Go returned HTTP 503"):
+            model.call([])
+        transport.assert_called_once()
+
+    def test_each_budget_stops_before_a_network_call(self):
+        for limits, reason in [
+            (replace(LIMITS, model_calls=0), "model call"),
+            (replace(LIMITS, aggregate_input_units=1), "aggregate input"),
+            (replace(LIMITS, estimated_microdollars=1), "estimated cost"),
+            (replace(LIMITS, aggregate_output_tokens=0), "aggregate output"),
+        ]:
+            transport = Mock()
+            with self.subTest(reason=reason), patch("issue_planner.model.LIMITS", limits):
+                with self.assertRaisesRegex(ContractError, reason):
+                    GoModel(MODEL, "key", transport=transport).call([])
+                transport.assert_not_called()
+        with self.assertRaisesRegex(ContractError, "unknown pricing"):
+            GoModel("provider/unknown", "key")
+
+
+class ExplorationTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name)
+        subprocess.run(["git", "init", "-q", str(self.path)], check=True)
+        (self.path / "app.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+        (self.path / "escape").symlink_to("/etc/passwd")
+        (self.path / ".env").write_text("CREDENTIAL=secret", encoding="utf-8")
+        subprocess.run(["git", "-C", str(self.path), "add", "-f", "."], check=True)
+        subprocess.run(["git", "-C", str(self.path), "-c", "user.email=test@example.com",
+                        "-c", "user.name=Fixture", "commit", "-qm", "fixture"], check=True)
+
+    def test_symlink_and_credentials_never_enter_readable_tree(self):
+        checkout = Checkout(str(self.path))
+        self.assertEqual(checkout.paths, {"app.py"})
+        for path in ("../outside", "escape", ".env", ".git/config"):
+            with self.assertRaisesRegex(ContractError, "not a tracked"):
+                checkout.call("read", {"path": path})
+        (self.path / "app.py").unlink()
+        (self.path / "app.py").symlink_to("/etc/passwd")
+        with self.assertRaises(OSError):
+            checkout.call("read", {"path": "app.py"})
+
+    def test_repeated_tools_and_no_progress_terminate(self):
+        checkout = Checkout(str(self.path))
+        checkout.call("search", {"query": "run", "prefix": ""})
+        with self.assertRaisesRegex(ContractError, "identical"):
+            checkout.call("search", {"query": "run", "prefix": ""})
+        for query in ("none", "unmatched"):
+            self.assertFalse(checkout.call("search", {"query": query, "prefix": ""}))
+        with self.assertRaisesRegex(ContractError, "no progress"):
+            checkout.call("search", {"query": "absent", "prefix": ""})
+
+    def test_file_bytes_and_call_budgets_are_cumulative(self):
+        checkout = Checkout(str(self.path))
+        with patch("issue_planner.exploration.LIMITS", replace(LIMITS, repository_bytes=5, tool_calls=2)):
+            self.assertEqual(checkout.call("read", {"path": "app.py"}), "def r")
+            with self.assertRaisesRegex(ContractError, "byte budget"):
+                checkout.call("search", {"query": "not its path", "prefix": ""})
+            with self.assertRaisesRegex(ContractError, "tool call budget"):
+                checkout.call("search", {"query": "anything", "prefix": ""})
+
+    def test_model_must_inspect_and_cannot_choose_administrative_fields(self):
+        checkout = Checkout(str(self.path))
+        source = requirements("Example", "- [ ] Keep the example working")
+        identifier, criterion = next(iter(owner_criteria(source).items()))
+        bad = {
+            "outcome": "no_split", "criteria": [{"id": identifier, "text": criterion}],
+            "coverage": {identifier: {"owner": "parent", "contributors": [], "evidence": "Run tests"}},
+            "completion": {"integration_criterion": None}, "labels": ["ai-task"],
+        }
+        with self.assertRaisesRegex(ContractError, "unexpected"):
+            _proposal(json.dumps(bad), source, checkout.paths)
+        del bad["labels"]
+        model = Mock()
+        model.end = time.monotonic() + 20
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "read", "call_id": "test", "arguments": '{"path":"app.py"}'}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": json.dumps(bad)},
+            ]}],
+        ]
+        self.assertEqual(explore(model, checkout, source), bad)

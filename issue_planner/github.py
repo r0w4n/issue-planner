@@ -47,8 +47,8 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class GitHub:
-    def __init__(self, token, repository, number, owner, todo, app, installation, slug):
-        require(bool(token), "missing planner App installation token")
+    def __init__(self, token, repository, number, owner, todo, app, installation, slug, *, read_only=False):
+        require(bool(token), "missing GitHub read token" if read_only else "missing planner App installation token")
         require(re.fullmatch(r"[\w.-]+/[\w.-]+", repository), "invalid GitHub repository")
         require(type(number) is int and number > 0, "invalid issue number")
         self.token = token
@@ -56,6 +56,7 @@ class GitHub:
         self.number = number
         self.owner = owner
         self.todo = todo
+        self.read_only = read_only
         self.opener = build_opener(NoRedirect())
         repository_object = self.request(self.repo_path)
         require(repository_object["owner"]["type"] == "User" and repository_object["owner"]["id"] == owner,
@@ -68,12 +69,15 @@ class GitHub:
         bot = self.request(f"/users/{quote(slug + '[bot]', safe='')}")
         require(bot["type"] == "Bot", "publisher identity is not a GitHub App bot")
         self.bot_node = bot["node_id"]
-        scope = self.request("/installation/repositories?per_page=2")
-        require(scope["total_count"] == 1 and {item["node_id"] for item in scope["repositories"]} == {self.repository},
-                "planner App token is not scoped to this repository")
+        if not read_only:
+            scope = self.request("/installation/repositories?per_page=2")
+            require(scope["total_count"] == 1
+                    and {item["node_id"] for item in scope["repositories"]} == {self.repository},
+                    "planner App token is not scoped to this repository")
         self.publisher = {"app_id": app, "bot_id": bot["id"], "installation_id": installation}
 
     def request(self, path, data=None, *, write=False, method=None):
+        require(not write or not self.read_only, "validator cannot write GitHub state")
         method = method or ("POST" if data is not None else "GET")
         request = Request(
             "https://api.github.com" + path, method=method,
@@ -126,6 +130,12 @@ class GitHub:
     def default_sha(self):
         ref = quote(self.default_branch, safe="")
         return self.request(f"{self.repo_path}/commits/{ref}")["sha"]
+
+    def tracked_paths(self, base):
+        tree = self.request(f"{self.repo_path}/git/trees/{quote(base, safe='')}?recursive=1")
+        require(tree.get("truncated") is False, "base Git tree is incomplete")
+        return {node["path"] for node in tree["tree"]
+                if node["type"] == "blob" and node["mode"] in ("100644", "100755")}
 
     def exclusive(self):
         # The reusable workflow's repository-wide concurrency covers all parent operations.

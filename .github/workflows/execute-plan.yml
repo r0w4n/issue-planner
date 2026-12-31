@@ -1,0 +1,92 @@
+name: Execute reserved issue plan
+
+on:
+  workflow_call:
+    inputs:
+      ticket:
+        type: string
+        required: true
+      model:
+        type: string
+        required: true
+      owner-id:
+        type: number
+        required: true
+      todo-id:
+        type: number
+        required: true
+    secrets:
+      opencode-go-api-key:
+        required: true
+      app-id:
+        required: true
+      app-private-key:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  analysis:
+    name: Analyse read-only checkout
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      proposal: ${{ steps.infer.outputs.proposal }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: planner
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ fromJSON(inputs.ticket).base }}
+          path: consumer
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - id: infer
+        name: Stream bounded Savant inference
+        working-directory: planner
+        env:
+          PLANNER_MODEL: ${{ inputs.model }}
+          PLANNER_TICKET: ${{ inputs.ticket }}
+          PLANNER_CHECKOUT: ${{ github.workspace }}/consumer
+          OPENCODE_GO_API_KEY: ${{ secrets.opencode-go-api-key }}
+        run: python3 -u -m issue_planner.analyse
+
+  publication:
+    name: Verify and publish staged plan
+    if: ${{ always() && !cancelled() }}
+    needs: analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.app-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: read
+          permission-issues: write
+      - name: Validate the reservation, stage, and publish
+        timeout-minutes: 7
+        env:
+          PLANNER_TICKET: ${{ inputs.ticket }}
+          PLANNER_PROPOSAL: ${{ needs.analysis.outputs.proposal }}
+          PLANNER_ANALYSIS_RESULT: ${{ needs.analysis.result }}
+          PLANNER_APP_ID: ${{ secrets.app-id }}
+          PLANNER_APP_TOKEN: ${{ steps.publisher.outputs.token }}
+          PLANNER_INSTALLATION_ID: ${{ steps.publisher.outputs.installation-id }}
+          PLANNER_APP_SLUG: ${{ steps.publisher.outputs.app-slug }}
+          PLANNER_OWNER_ID: ${{ inputs.owner-id }}
+          PLANNER_TODO_ID: ${{ inputs.todo-id }}
+        run: python3 -u -m issue_planner.planning

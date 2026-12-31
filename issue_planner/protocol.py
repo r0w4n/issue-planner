@@ -105,9 +105,9 @@ class Planner:
         attempt = journal.current
         return self._append(journal, attempt.generation.number, "invalidate", {"reason": reason})
 
-    def begin(self, readiness, base):
+    def begin(self, readiness, base, *, expected=None):
         """Return True only to the invocation that durably reserved inference."""
-        return self._authorise(readiness, base, reserve=True)
+        return self._authorise(readiness, base, reserve=True, expected=expected)
 
     def prepare(self, readiness, base, *, expected_requirements, expected_revision):
         """Record owner readiness before a later step is allowed to reserve spend."""
@@ -135,7 +135,8 @@ class Planner:
                         return False
                     if not reserve:
                         return False
-                    require(readiness == attempt.readiness, "readiness evidence does not match the active attempt")
+                    if readiness != attempt.readiness:
+                        journal = self._invalidate(journal, "readiness")
             parent = self._start_guard(live)
             require(readiness is not None and readiness["period"] == live.period,
                     "authenticated current readiness evidence unavailable")

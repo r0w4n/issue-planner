@@ -1,0 +1,126 @@
+"""Only tracked regular files at the checked-out commit are readable by tools."""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+from pathlib import PurePosixPath
+
+from .contract import ContractError, canonical, fields, require
+from .limits import LIMITS
+
+
+def visible_path(path):
+    parts = PurePosixPath(path).parts
+    return bool(parts) and PurePosixPath(path).as_posix() == path and all(
+        part not in (".", "..", "/") and part != ".git"
+        and not part.lower().startswith((".env", "id_rsa", "id_ed25519"))
+        and not part.lower().endswith((".pem", ".p12", ".pfx", ".key"))
+        and not any(ord(character) < 32 or ord(character) == 127 for character in part)
+        for part in parts
+    )
+
+
+class Checkout:
+    def __init__(self, root):
+        self.root = root
+        self.paths = self._tracked()
+        self.bytes_read = 0
+        self.calls = 0
+        self.seen = set()
+        self.empty_calls = 0
+        self.inspected = set()
+
+    def _tracked(self):
+        with subprocess.Popen(
+            ["git", "-C", self.root, "ls-tree", "-rz", "--full-tree", "HEAD"],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        ) as tree:
+            try:
+                data = tree.stdout.read(LIMITS.tree_bytes + 1)
+                require(len(data) <= LIMITS.tree_bytes, "checkout tree exceeds metadata byte limit")
+                require(tree.wait(timeout=5) == 0, "could not read the checked-out Git tree")
+            finally:
+                if tree.poll() is None:
+                    tree.kill()
+                    tree.wait()
+        result = set()
+        for entry in data.split(b"\0")[:-1]:
+            metadata, name = entry.split(b"\t", 1)
+            mode, kind, _ = metadata.split()
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                continue
+            try:
+                path = name.decode("utf-8")
+            except UnicodeDecodeError:
+                continue
+            if visible_path(path):
+                result.add(path)
+        require(len(result) <= LIMITS.tree_paths, "checkout tree exceeds path count limit")
+        return frozenset(result)
+
+    def _read(self, path, maximum):
+        require(path in self.paths, "tool path is not a tracked, readable regular file")
+        remaining = LIMITS.repository_bytes - self.bytes_read
+        require(remaining > 0, "repository read byte budget exhausted")
+        flags = os.O_RDONLY | os.O_NOFOLLOW
+        descriptor = os.open(self.root, flags | os.O_DIRECTORY)
+        try:
+            folders = PurePosixPath(path).parts
+            for part in folders[:-1]:
+                next_fd = os.open(part, flags | os.O_DIRECTORY, dir_fd=descriptor)
+                os.close(descriptor)
+                descriptor = next_fd
+            child = os.open(folders[-1], flags | os.O_NONBLOCK, dir_fd=descriptor)
+            with os.fdopen(child, "rb") as file:
+                require(stat.S_ISREG(os.fstat(file.fileno()).st_mode), "tool path is not a regular file")
+                data = file.read(min(maximum, remaining))
+        finally:
+            os.close(descriptor)
+        self.bytes_read += len(data)
+        self.inspected.add(path)
+        return data
+
+    @staticmethod
+    def _text(data):
+        return "" if b"\0" in data else data.decode("utf-8", errors="replace")
+
+    def call(self, name, parameters):
+        self.calls += 1
+        require(self.calls <= LIMITS.tool_calls, "tool call budget exhausted")
+        identity = canonical([name, parameters])
+        require(identity not in self.seen, "identical exploration request repeated")
+        self.seen.add(identity)
+        if name == "read":
+            fields(parameters, "path")
+            path = parameters["path"]
+            require(isinstance(path, str), "tool path must be a string")
+            result = self._text(self._read(path, LIMITS.tool_read_bytes))
+        elif name == "search":
+            fields(parameters, "query", "prefix")
+            result = self._search(parameters["query"], parameters["prefix"])
+        else:
+            raise ContractError("unknown model exploration tool")
+        self.empty_calls = self.empty_calls + 1 if not result else 0
+        require(self.empty_calls < LIMITS.no_progress_calls, "exploration made no progress")
+        return result
+
+    def _search(self, query, prefix):
+        require(isinstance(query, str) and 1 <= len(query) <= LIMITS.search_query,
+                "invalid literal search query")
+        require(isinstance(prefix, str) and (not prefix or visible_path(prefix)), "invalid search prefix")
+        hits = []
+        for path in sorted(self.paths):
+            if prefix and path != prefix and not path.startswith(prefix + "/"):
+                continue
+            if query.casefold() in path.casefold():
+                hits.append(path)
+            else:
+                content = self._text(self._read(path, LIMITS.search_file_bytes))
+                match = next((line for line in content.splitlines() if query.casefold() in line.casefold()), "")
+                if match:
+                    hits.append(f"{path}: {match[:LIMITS.search_excerpt]}")
+            if len(hits) == LIMITS.search_hits:
+                break
+        return "\n".join(hits)

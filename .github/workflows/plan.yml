@@ -12,7 +12,7 @@ on:
         type: number
         required: true
       model:
-        description: Explicit provider/model identifier (reserved for the model stage)
+        description: Explicit provider/model identifier
         type: string
         required: true
     secrets:
@@ -37,6 +37,8 @@ jobs:
     name: Verify native readiness evidence
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      ticket: ${{ steps.readiness.outputs.ticket }}
     steps:
       - name: Verify explicit configuration
         env:
@@ -67,8 +69,10 @@ jobs:
         with:
           app-id: ${{ secrets.app-id }}
           private-key: ${{ secrets.app-private-key }}
+          permission-contents: read
           permission-issues: write
-      - name: Record or inspect readiness
+      - id: readiness
+        name: Record or inspect readiness
         timeout-minutes: 6
         env:
           PLANNER_APP_ID: ${{ secrets.app-id }}
@@ -78,3 +82,17 @@ jobs:
           PLANNER_OWNER_ID: ${{ inputs.owner-id }}
           PLANNER_TODO_ID: ${{ inputs.todo-id }}
         run: python3 -m issue_planner.runner
+
+  execution:
+    needs: readiness
+    if: ${{ needs.readiness.outputs.ticket != '' }}
+    uses: ./.github/workflows/execute-plan.yml
+    with:
+      ticket: ${{ needs.readiness.outputs.ticket }}
+      model: ${{ inputs.model }}
+      owner-id: ${{ inputs.owner-id }}
+      todo-id: ${{ inputs.todo-id }}
+    secrets:
+      app-id: ${{ secrets.app-id }}
+      app-private-key: ${{ secrets.app-private-key }}
+      opencode-go-api-key: ${{ secrets.opencode-go-api-key }}
