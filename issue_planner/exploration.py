@@ -32,6 +32,7 @@ class Checkout:
         self.results = set()
         self.stalled_calls = 0
         self.inspected = set()
+        self._prefixes = {}
 
     def _tracked(self):
         with subprocess.Popen(
@@ -63,8 +64,14 @@ class Checkout:
 
     def _read(self, path, maximum):
         require(path in self.paths, "tool path is not a tracked, readable regular file")
+        cached = self._prefixes.get(path)
+        if cached is not None:
+            prefix, complete = cached
+            if len(prefix) >= maximum or complete:
+                return prefix[:maximum]
         remaining = LIMITS.repository_bytes - self.bytes_read
         require(remaining > 0, "repository read byte budget exhausted")
+        allowance = min(maximum, remaining)
         flags = os.O_RDONLY | os.O_NOFOLLOW
         descriptor = os.open(self.root, flags | os.O_DIRECTORY)
         try:
@@ -76,11 +83,15 @@ class Checkout:
             child = os.open(folders[-1], flags | os.O_NONBLOCK, dir_fd=descriptor)
             with os.fdopen(child, "rb") as file:
                 require(stat.S_ISREG(os.fstat(file.fileno()).st_mode), "tool path is not a regular file")
-                data = file.read(min(maximum, remaining))
+                data = file.read(allowance)
         finally:
             os.close(descriptor)
         self.bytes_read += len(data)
         self.inspected.add(path)
+        # Searches often revisit the same first N files with distinct literal
+        # queries. Reuse only bytes already fetched from a tracked regular file;
+        # a longer read must still open the file safely and charge new bytes.
+        self._prefixes[path] = (data, len(data) < allowance)
         return data
 
     @staticmethod

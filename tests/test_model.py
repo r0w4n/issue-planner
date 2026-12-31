@@ -16,7 +16,7 @@ from issue_planner.contract import ContractError, owner_criteria, requirements
 from issue_planner import analyse
 from issue_planner.exploration import Checkout
 from issue_planner.limits import LIMITS, MODEL
-from issue_planner.model import GoModel, _proposal, explore, response_stream
+from issue_planner.model import GoModel, INSTRUCTION, _proposal, explore, response_stream
 
 
 def sse(value):
@@ -301,6 +301,59 @@ class ExplorationTests(unittest.TestCase):
         self.assertLessEqual(checkout.bytes_read, LIMITS.search_scan_bytes)
         self.assertEqual(checkout.call("search", {"query": "formatting", "prefix": ""}), "src/formatting.py")
         self.assertIn("def write_dl", checkout.call("read", {"path": "src/formatting.py"}))
+
+    def test_distinct_broad_searches_reuse_bounded_file_prefixes(self):
+        checkout = self._large_checkout()
+        with patch("issue_planner.exploration.LIMITS", replace(LIMITS, search_scan_files=3)):
+            self.assertIn("Content scan capped", checkout.call("search", {"query": "write_dl", "prefix": ""}))
+            first_bytes = checkout.bytes_read
+            self.assertGreater(first_bytes, 0)
+            self.assertIn("Content scan capped", checkout.call("search", {"query": "term_width", "prefix": ""}))
+        self.assertEqual(checkout.bytes_read, first_bytes)
+        self.assertEqual(checkout.calls, 2)
+        self.assertEqual(checkout.stalled_calls, 0)
+        # A longer focused read of a cached scan prefix still charges new
+        # repository bytes and cannot use the cache to escape the byte cap.
+        scanned = min(path for path in checkout.inspected if path.startswith("docs"))
+        self.assertEqual(len(checkout.call("read", {"path": scanned})),
+                         min(len((self.path / scanned).read_bytes()), LIMITS.tool_read_bytes))
+        self.assertGreater(checkout.bytes_read, first_bytes)
+        self.assertLessEqual(checkout.bytes_read, LIMITS.repository_bytes)
+        self.assertIn("filename fragments", INSTRUCTION)
+        self.assertIn("final JSON proposal", INSTRUCTION)
+
+    def test_analysis_runner_reuses_search_bytes_and_preserves_exit_path(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        source_criterion = next(iter(owner_criteria(source).values()))
+        proposal = {"outcome": "no_split", "derived_criteria": [],
+                    "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                             "evidence": "Run focused tests"}},
+                    "completion": {"integration_criterion": None}}
+        model = Mock(end=time.monotonic() + 20, calls=3, input_used=100, output_used=100)
+        model.estimated_cost.return_value = 100
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "search", "call_id": "a",
+              "arguments": '{"query":"run","prefix":""}'}],
+            [{"type": "function_call", "name": "search", "call_id": "b",
+              "arguments": '{"query":"return","prefix":""}'}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": json.dumps(proposal)}]}],
+        ]
+        checkout = Checkout(str(self.path))
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                patch("issue_planner.analyse.emit") as emitted, \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()) as stdout:
+            status = analyse.main()
+        self.assertEqual(status, 0, stderr.getvalue())
+        self.assertEqual(checkout.bytes_read, len((self.path / "app.py").read_bytes()))
+        self.assertEqual(emitted.call_args.args[0], "proposal")
+        self.assertEqual(emitted.call_args.args[1]["criteria"][0]["text"], source_criterion)
+        self.assertNotIn("issue-planner analysis:", stderr.getvalue())
 
     def test_distinct_capped_searches_are_progress_not_stalls(self):
         checkout = self._large_checkout()

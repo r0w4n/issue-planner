@@ -149,8 +149,15 @@ state, the proposal, and any named paths against the trusted base Git tree.
 It checks out only planner code and receives no model credentials.
 
 Analysis uses streaming OpenCode Go Responses API calls, only literal search
-and bounded text reads of regular files tracked at the recorded commit. It
-cannot run checkout code or shell commands or follow symlinks. The limits for
+and bounded text reads of regular files tracked at the recorded commit. Searches
+check names first, then return bounded content excerpts; file prefixes already
+read during a search are cached within the attempt, so distinct searches over
+the same bounded sample do not reread or recharge those bytes. The cache is
+limited by the same cumulative repository-byte bound, never bypasses tracked
+path validation, and a longer focused read still charges newly read bytes.
+The model is instructed to look for relevant filenames, narrow content searches,
+inspect likely code and direct/CLI tests, and leave a call for its final proposal.
+It cannot run checkout code or shell commands or follow symlinks. The limits for
 calls, tool operations, bytes, input, output, estimated expenditure, idle time
 and elapsed time are defined in [`limits.py`](issue_planner/limits.py) and
 can be printed with `python3 -m issue_planner.limits`. Input reservation counts
@@ -183,6 +190,17 @@ allows five more bounded calls; the thirteenth is rejected before transport.
 All other ceilings, including aggregate input/output, cost, wall time,
 no-progress and repeat handling, remain unchanged. A fresh hosted calibration
 is still required to demonstrate quality within these bounds.
+
+The fresh pinned Click [run 53032281554](https://github.com/r0w4n/central-integration/actions/runs/53032281554)
+reached 57/234 paths, 15 tool calls and all 12 model calls before exhausting
+300,000 repository bytes. It reported 67,750 input and 840 output tokens,
+with $0.034526 reserved. Earlier byte-cap runs ended anywhere from one to
+twelve calls without a completed proposal, so those observations cannot
+justify a credible bytes-to-completion estimate or a new numerical cap.
+Caching previously scanned prefixes and steering filename-first exploration
+are targeted at repeated broad scans without changing the byte, call, output,
+cost, no-progress or time limits. Their repository-scale quality still needs
+a fresh hosted canary.
 
 ## Manifest v1
 
