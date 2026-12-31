@@ -169,8 +169,20 @@ bytes. A sequence of repeated or empty exploration results fails closed
 at the no-progress bound. Corrective requests for invalid proposal output
 count against the existing reservation and the same call and time limits.
 Transport failures are not retried automatically. Provider errors and bounds
-appear in the job log without
-printing prompts, credentials, or raw provider errors.
+appear in the job log without printing prompts, credentials, or raw provider
+errors.
+
+The model-call ceiling is **12**. The pinned 234-path Pallets Click calibration
+[run 53031330997](https://github.com/r0w4n/central-integration/actions/runs/53031330997)
+stopped before its eighth provider call at the former ceiling of 7, after
+52 inspected files, 151,665 of 300,000 read bytes, 10 of 16 tool calls,
+35,771 reported input tokens and 520 reported output tokens. Those measurements
+showed that the call limit, rather than read, tool, output or expenditure
+limits, was the first barrier for the model's incremental exploration. Twelve
+allows five more bounded calls; the thirteenth is rejected before transport.
+All other ceilings, including aggregate input/output, cost, wall time,
+no-progress and repeat handling, remain unchanged. A fresh hosted calibration
+is still required to demonstrate quality within these bounds.
 
 ## Manifest v1
 
