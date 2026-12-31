@@ -9,7 +9,7 @@ where transition currency is unproven, and publishes validated plans through
 the dedicated App. See the [acceptance issue](https://github.com/r0w4n/issue-planner/issues/1)
 for release status.
 
-## Readiness canary installation
+## Installation
 
 For a user-owned GitHub.com repository, install a dedicated GitHub App with
 Issues read/write, Contents read and Metadata read. It does not need Projects
@@ -30,6 +30,40 @@ secrets (`app-id`, `app-private-key`, `opencode-go-api-key`) by name; do not
 inherit secrets. No inferred model or fallback is used. Savant on OpenCode Go,
 `opencode-go/subq-savant-1.5`, is the sole initial provider/model.
 Only analysis receives the provider secret.
+
+After the planner is released, a consumer caller can use:
+
+```yaml
+name: Issue planner
+on:
+  issues:
+    types: [status_changed]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        type: string
+        required: true
+      command:
+        type: choice
+        options: [confirm, inspect, recover, replan]
+        required: true
+      retained_children:
+        type: string
+        description: Former child node IDs to retain after detaching (replan only)
+permissions:
+  contents: read
+jobs:
+  plan:
+    uses: r0w4n/issue-planner/.github/workflows/plan.yml@main
+    with:
+      owner-id: ${{ fromJSON(vars.ISSUE_PLANNER_OWNER_ID) }}
+      todo-id: ${{ fromJSON(vars.ISSUE_PLANNER_TODO_ID) }}
+      model: ${{ vars.ISSUE_PLANNER_MODEL }}
+    secrets:
+      app-id: ${{ secrets.ISSUE_PLANNER_APP_ID }}
+      app-private-key: ${{ secrets.ISSUE_PLANNER_APP_PRIVATE_KEY }}
+      opencode-go-api-key: ${{ secrets.OPENCODE_GO_API_KEY }}
+```
 
 Read the immutable personal owner ID from the repository owner object. Discover
 the exact numeric native Todo ID by comparing an explicitly moved fixture's
@@ -70,8 +104,9 @@ hosted Actions payload. The workflow holds native events for owner confirmation
 until transition currency can be proven; matching live status, actor and content
 do not prove it. Assignment, null previous state, reopening and transfer do not
 establish authority. A visible Backlog or closed-not-planned state invalidates
-active readiness. Linked active PRs and `/planner hold` are observable holds;
-external and local work are not observable. Existing manual children, a parent
+active readiness. Open PRs surfaced by GitHub's closing-reference connection
+and `/planner hold` are observable holds; external and local work are not
+observable. Existing manual children, a parent
 that is itself a sub-issue, and cross-repository dependencies require owner
 reconciliation.
 
@@ -86,6 +121,11 @@ persisted an irreversible invalidation. [Replaying the first event in the
 later Todo period](https://github.com/r0w4n/central-integration/actions/runs/52945255358/attempts/2)
 still required confirmation, even with matching actor, live status, content
 and assignee count.
+
+If a consumer synchronises a Projects board with native status, the same
+native status event is the input. The canary did not exercise a synchronised
+Projects board. The planner neither requires Projects permissions nor
+subscribes to Projects webhooks.
 
 ### Requirements conventions
 
@@ -102,7 +142,8 @@ discussion and priority changes do not enter the effective requirements.
 The preflight job durably binds the exact requirements, base commit and current
 owner confirmation to one expenditure reservation before handing an analysis
 ticket to the model job. A failed or cancelled analysis consumes that
-reservation. A rerun, recovery, or new dispatch on the unchanged request
+reservation at the full configured ceiling; actual usage may be unavailable.
+A rerun, recovery, or new dispatch on the unchanged request
 cannot spend it again. Publication independently validates the ticket, live
 state, the proposal, and any named paths against the trusted base Git tree.
 It checks out only planner code and receives no model credentials.
@@ -117,7 +158,9 @@ serialized request bytes plus protocol headroom as a conservative token bound;
 output is capped by the provider request. Pricing uses conservative rates for
 this one explicit model; unknown models/prices, reported usage beyond quota,
 unclean terminal streams, repeated identical tool operations, and a sequence
-of empty exploration calls fail closed. Transport failures are not retried
+of empty or repeated exploration results fail closed. Corrective requests for
+invalid proposal output count against the existing reservation and the same
+call and time limits. Transport failures are not retried
 automatically. Provider errors and bounds appear in the job log without
 printing prompts, credentials, or raw provider errors.
 
@@ -246,6 +289,20 @@ the native edge. In the [cancelled Actions run](https://github.com/r0w4n/central
 one child was created and the validator authorised zero work. Explicit
 [recovery](https://github.com/r0w4n/central-integration/actions/runs/52947285252)
 reused that child and published the [complete generation](https://github.com/r0w4n/central-integration/issues/120#issuecomment-8251312413).
+The [negative hosted assertions](https://github.com/r0w4n/central-integration/issues/121#issuecomment-8251645452)
+covered a changed child contract, a missing native dependency, and a copied
+manifest posted by an unauthorised publisher.
+
+The [real-model analysis on central-integration](https://github.com/r0w4n/central-integration/actions/runs/52949572794/job/163935860008)
+inspected 17 tracked files and 65,550 repository bytes in six tool calls and
+three streamed model calls. The provider reported 7,275 input tokens and 3,977
+output tokens; the conservative reservation for those requests was $0.014012.
+The [validated staging record](https://github.com/r0w4n/central-integration/issues/132#issuecomment-8251676626)
+sequences the parser, batch classification, and integration verification.
+Both implementation slices include their own tests. The completed run produced
+the [App-authored manifest](https://github.com/r0w4n/central-integration/issues/132#issuecomment-8251788430);
+the independent validator found three authorised children with no labels and
+held the dependent slices behind their native blockers.
 
 ## Development
 
