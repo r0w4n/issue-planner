@@ -49,8 +49,10 @@ def confirm(github, owner, run, *, decision=None, initial=None):
     attempt = journal.current
     requirements = digest(view.sources)
     method = "owner_confirmation"
-    if attempt and attempt.manifest and attempt.manifest["outcome"] == "needs_clarification":
-        if (requirements, view.revision) != (attempt.generation.requirements, attempt.generation.revision):
+    latest_manifest = next((item for item in reversed(journal.attempts) if item.manifest is not None), None)
+    if latest_manifest is not None and latest_manifest.manifest["outcome"] == "needs_clarification":
+        old = latest_manifest.generation
+        if (requirements, view.revision) != (old.requirements, old.revision):
             method = "clarification"
     result = validate(view)
     if decision is None and result.validity in ("valid", "needs_clarification"):

@@ -41,3 +41,14 @@ class HandoffTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 1)
         self.assertIn("cannot rerun a spent reservation", result.stderr)
+
+    def test_revised_answer_can_follow_an_interrupted_clarification_attempt(self):
+        questions = {"outcome": "needs_clarification", "questions": ["Which result is intended?"]}
+        publish(self.api, self.ticket, json.dumps(questions), run=100)
+        self.api.source = {**self.api.source, "answers": ["Use stdout"]}
+        self.api.revision = "7" * 64
+        self.assertEqual(confirm(self.api, OWNER, 101)["generation"], 2)
+        self.api.source = {**self.api.source, "answers": ["Use stdout", "Use UTF-8"]}
+        self.api.revision = "8" * 64
+        self.assertEqual(confirm(self.api, OWNER, 102)["generation"], 3)
+        self.assertEqual(self.api.journal().current.readiness["method"], "clarification")
