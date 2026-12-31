@@ -5,6 +5,7 @@ import tempfile
 import time
 import unittest
 from dataclasses import replace
+from email.message import Message
 from pathlib import Path
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
@@ -92,6 +93,51 @@ class StreamTests(unittest.TestCase):
                 transport.assert_not_called()
         with self.assertRaisesRegex(ContractError, "unknown pricing"):
             GoModel("provider/unknown", "key", session="fixture")
+
+    def test_completed_calls_settle_output_reservations_to_verified_usage(self):
+        class CompletedStream(io.BytesIO):
+            headers = Message()
+
+        CompletedStream.headers["content-type"] = "text/event-stream"
+        transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
+        model = GoModel(MODEL, "key", session="fixture", transport=transport)
+        with patch("issue_planner.model.LIMITS", replace(
+            LIMITS, model_calls=7, model_output_tokens_per_call=6000,
+            aggregate_output_tokens=30000,
+        )):
+            for _ in range(6):
+                self.assertEqual(model.call([]), [])
+            self.assertEqual(transport.call_count, 6)
+            self.assertEqual(model.output_used, 2400)
+            self.assertEqual(model.output_reserved, 2400)
+
+    def test_incomplete_call_keeps_its_full_output_reservation(self):
+        class IncompleteStream(io.BytesIO):
+            headers = Message()
+
+        IncompleteStream.headers["content-type"] = "text/event-stream"
+        model = GoModel(MODEL, "key", session="fixture",
+                        transport=lambda *_args, **_kwargs: IncompleteStream(sse({"type": "response.incomplete"})))
+        with self.assertRaisesRegex(ContractError, "did not complete"):
+            model.call([])
+        self.assertEqual(model.output_reserved, LIMITS.model_output_tokens_per_call)
+        self.assertEqual(model.output_used, 0)
+
+    def test_verified_usage_still_enforces_aggregate_output_ceiling(self):
+        class CompletedStream(io.BytesIO):
+            headers = Message()
+
+        CompletedStream.headers["content-type"] = "text/event-stream"
+        transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
+        model = GoModel(MODEL, "key", session="fixture", transport=transport)
+        with patch("issue_planner.model.LIMITS", replace(
+            LIMITS, model_output_tokens_per_call=400, aggregate_output_tokens=400,
+        )):
+            self.assertEqual(model.call([]), [])
+            with self.assertRaisesRegex(ContractError, "aggregate output budget exhausted"):
+                model.call([])
+        self.assertEqual(transport.call_count, 1)
+        self.assertEqual(model.output_reserved, 400)
 
 
 class ExplorationTests(unittest.TestCase):

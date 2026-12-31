@@ -167,6 +167,13 @@ class GoModel:
                 and counts[0] <= input_bound and counts[1] <= maximum, "provider usage exceeds reserved bounds")
         self.input_used += counts[0]
         self.output_used += counts[1]
+        # Keep the entire provider maximum charged until an explicit completed
+        # response reports valid usage. Completed calls then settle their
+        # in-flight ceiling to actual output; otherwise a short tool-result
+        # response consumes 6,000 tokens of the attempt's 30,000-token budget.
+        # Interrupted/incomplete calls never reach this point and keep their
+        # full reservation. The next call still reserves its ceiling up front.
+        self.output_reserved -= maximum - counts[1]
         return response["output"]
 
 

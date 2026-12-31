@@ -155,7 +155,12 @@ calls, tool operations, bytes, input, output, estimated expenditure, idle time
 and elapsed time are defined in [`limits.py`](issue_planner/limits.py) and
 can be printed with `python3 -m issue_planner.limits`. Input reservation counts
 serialized request bytes plus protocol headroom as a conservative token bound;
-output is capped by the provider request. Pricing uses conservative rates for
+output is capped by the provider request. Each call reserves its full output
+maximum before transport; only an explicitly completed response with verified
+usage settles that call to reported output tokens. Interrupted, incomplete or
+unverifiable responses retain their full reservation and fail closed; the
+attempt-level expenditure reservation remains consumed. The aggregate output
+ceiling and the per-call ceiling do not change. Pricing uses conservative rates for
 this one explicit model; unknown models/prices, reported usage beyond quota,
 unclean terminal streams, repeated identical tool operations, and a sequence
 of empty or repeated exploration results fail closed. Corrective requests for
