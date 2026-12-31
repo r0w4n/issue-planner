@@ -102,10 +102,13 @@ def response_stream(stream, wall_deadline, *, clock=time.monotonic):
 
 
 class GoModel:
-    def __init__(self, model, key, *, transport=None):
+    def __init__(self, model, key, *, session, transport=None):
         require(model == MODEL, "unsupported explicit provider/model or unknown pricing")
         require(bool(key), "missing OpenCode Go API key")
+        require(isinstance(session, str) and session.isascii() and session.isalnum()
+                and 1 <= len(session) <= 80, "invalid OpenCode Go session identifier")
         self.key = key
+        self.session = session
         self.transport = transport or build_opener(NoRedirect()).open
         self.end = time.monotonic() + LIMITS.wall_seconds
         self.calls = 0
@@ -125,7 +128,8 @@ class GoModel:
         require(maximum > 0, "aggregate output budget exhausted")
         payload = canonical({
             "model": MODEL.split("/", 1)[1], "input": conversation, "tools": TOOLS, "store": False,
-            "stream": True, "max_output_tokens": maximum, "reasoning": {"effort": "low"},
+            "instructions": INSTRUCTION, "stream": True, "max_output_tokens": maximum,
+            "reasoning": {"effort": "low"},
         })
         input_bound = len(payload) + LIMITS.provider_framing_units
         self.input_reserved += input_bound
@@ -135,6 +139,7 @@ class GoModel:
         request = Request(ENDPOINT, method="POST", data=payload, headers={
             "Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
             "Accept": "text/event-stream", "User-Agent": "issue-planner",
+            "x-opencode-session": self.session,
         })
         try:
             waiting = min(self.end - time.monotonic(), LIMITS.inactivity_seconds)
@@ -144,7 +149,8 @@ class GoModel:
                 require(stream.headers.get_content_type() == "text/event-stream", "provider did not return SSE")
                 response = response_stream(stream, self.end)
         except HTTPError as error:
-            raise ContractError(f"OpenCode Go returned HTTP {error.code}") from None
+            problem = _provider_error(error)
+            raise ContractError(f"OpenCode Go returned HTTP {error.code}{problem}") from None
         except (OSError, URLError, TimeoutError):
             raise ContractError("OpenCode Go stream transport failed or timed out") from None
         usage = response.get("usage")
@@ -155,6 +161,30 @@ class GoModel:
         self.input_used += counts[0]
         self.output_used += counts[1]
         return response["output"]
+
+
+def _provider_error(error):
+    """Keep provider diagnostics useful without echoing user or provider strings."""
+    if error.fp is None:
+        return ""
+    try:
+        with deadline(2, "provider error response timed out"):
+            payload = strict_json(error.read(4096))
+        detail = payload.get("error") or {}
+        labels = {
+            "MissingSessionID": "session header missing", "authentication_error": "authentication failed",
+            "unsupported_parameter": "unsupported parameter", "unsupported_value": "unsupported value",
+            "invalid_request_error": "invalid request", "validation_error": "request validation failed",
+            "rate_limit_error": "rate limited", "insufficient_quota": "insufficient quota",
+        }
+        category = labels.get(detail.get("code")) or labels.get(detail.get("type"))
+        if category:
+            parameter = detail.get("param")
+            known = {"input", "instructions", "model", "max_output_tokens", "tools", "reasoning", "store"}
+            return f" ({category}: {parameter})" if isinstance(parameter, str) and parameter in known else f" ({category})"
+    except (ContractError, AttributeError, OSError, TypeError):
+        pass
+    return ""
 
 
 def _proposal(raw, sources, paths):
@@ -184,9 +214,12 @@ def _proposal(raw, sources, paths):
 
 def explore(model, checkout, sources):
     conversation = [
-        {"role": "developer", "content": INSTRUCTION},
-        {"role": "user", "content": json.dumps({"requirements": sources, "owner_criteria": owner_criteria(sources),
-                                               "example_paths": sorted(checkout.paths)[:60]}, ensure_ascii=False)},
+        {"role": "user", "content": [{
+            "type": "input_text", "text": json.dumps(
+                {"requirements": sources, "owner_criteria": owner_criteria(sources),
+                 "example_paths": sorted(checkout.paths)[:60]}, ensure_ascii=False,
+            ),
+        }]},
     ]
     ids = set()
     while True:

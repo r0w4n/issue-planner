@@ -3,7 +3,7 @@
 import os
 import sys
 
-from .contract import ContractError, require
+from .contract import ContractError, digest, require
 from .exploration import Checkout
 from .model import GoModel, deadline, explore
 from .planning import checked_ticket, emit
@@ -15,7 +15,8 @@ def main():
         require("PLANNER_APP_TOKEN" not in os.environ, "analysis unexpectedly received publisher credentials")
         ticket = checked_ticket(os.environ.get("PLANNER_TICKET", ""))
         require(ticket["run"] == int(os.environ["GITHUB_RUN_ID"]), "analysis ticket is from another run")
-        model = GoModel(os.environ.get("PLANNER_MODEL"), os.environ.get("OPENCODE_GO_API_KEY"))
+        session = digest([ticket["repository"], ticket["parent"], ticket["generation"], ticket["run"]])
+        model = GoModel(os.environ.get("PLANNER_MODEL"), os.environ.get("OPENCODE_GO_API_KEY"), session=session)
         with deadline(15, "bounded checkout tree read did not complete"):
             checkout = Checkout(os.environ["PLANNER_CHECKOUT"])
         proposal = explore(model, checkout, ticket["sources"])

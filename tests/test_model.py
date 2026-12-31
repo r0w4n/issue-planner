@@ -48,10 +48,19 @@ class StreamTests(unittest.TestCase):
 
     def test_transient_http_error_cannot_loop_or_expose_provider_content(self):
         transport = Mock(side_effect=HTTPError("url", 503, "secret provider details", {}, None))
-        model = GoModel(MODEL, "secret-key", transport=transport)
+        model = GoModel(MODEL, "secret-key", session="fixture", transport=transport)
         with self.assertRaisesRegex(ContractError, "OpenCode Go returned HTTP 503"):
             model.call([])
         transport.assert_called_once()
+        outbound = transport.call_args.args[0]
+        self.assertEqual(outbound.get_header("X-opencode-session"), "fixture")
+
+    def test_provider_error_discloses_only_allowlisted_categories(self):
+        detail = io.BytesIO(b'{"error":{"type":"MissingSessionID","message":"private payload"}}')
+        transport = Mock(side_effect=HTTPError("url", 400, "private payload", {}, detail))
+        model = GoModel(MODEL, "secret-key", session="fixture", transport=transport)
+        with self.assertRaisesRegex(ContractError, r"^OpenCode Go returned HTTP 400 \(session header missing\)$"):
+            model.call([])
 
     def test_each_budget_stops_before_a_network_call(self):
         for limits, reason in [
@@ -63,10 +72,10 @@ class StreamTests(unittest.TestCase):
             transport = Mock()
             with self.subTest(reason=reason), patch("issue_planner.model.LIMITS", limits):
                 with self.assertRaisesRegex(ContractError, reason):
-                    GoModel(MODEL, "key", transport=transport).call([])
+                    GoModel(MODEL, "key", session="fixture", transport=transport).call([])
                 transport.assert_not_called()
         with self.assertRaisesRegex(ContractError, "unknown pricing"):
-            GoModel("provider/unknown", "key")
+            GoModel("provider/unknown", "key", session="fixture")
 
 
 class ExplorationTests(unittest.TestCase):
