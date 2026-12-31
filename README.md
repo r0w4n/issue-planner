@@ -173,9 +173,13 @@ unknown models/prices, reported usage beyond quota,
 and unclean terminal streams fail closed. An identical tool request returns
 its cached result with explicit repeat guidance, still consumes one of the
 finite tool calls and counts as no progress; it does not reread repository
-bytes. A sequence of repeated or empty exploration results fails closed
-at the no-progress bound. Corrective requests for invalid proposal output
-count against the existing reservation and the same call and time limits.
+bytes. An empty search returns fixed feedback to synthesize a proposal from
+evidence already gathered or read a known relevant file, not keep searching.
+The underlying empty result still counts as a stall, including if repeated;
+feedback cannot reset progress or bypass the unchanged three-stall threshold.
+A sequence of repeated or empty exploration results fails closed at that bound.
+Corrective requests for invalid proposal output count against the existing
+reservation and the same call and time limits.
 Transport failures are not retried automatically. Provider errors and bounds
 appear in the job log without printing prompts, credentials, or raw provider
 errors.
@@ -193,8 +197,16 @@ failed after 15 tool calls and 10 model calls, with 67/234 paths inspected,
 $0.009777 reserved. Its log showed only the final no-progress error: the
 last three calls lacked new information, but whether they were repeated
 requests, empty results or already-seen outputs is unknowable from that run.
-Use the fixed-category trace on a fresh fixture to diagnose the sequence;
-do not relax the bound without evidence.
+The fresh [run 53039221531](https://github.com/r0w4n/central-integration/actions/runs/53039221531)
+supplied that trace: calls 1–4 were new-information searches; call 5 was
+an empty search; call 6 a new-information read; calls 7–9 were consecutive
+empty searches with no new repository bytes, reaching stalled counts 1, 2
+and 3. It inspected 43/234 paths, read 121,983 bytes, used 9 tool and 4 model
+calls, reported 10,599 input/556 output tokens and $0.001472 reserved.
+No identical-repeat or already-seen categories occurred. Since the trace
+intentionally omits queries and paths, the cause of each empty match is
+unknown; the measured sequence supports adding empty-search steering rather
+than relaxing a bound. A fresh hosted canary must verify the effect.
 
 The model-call ceiling first rose from 7 to 12. The pinned 234-path Pallets
 Click calibration

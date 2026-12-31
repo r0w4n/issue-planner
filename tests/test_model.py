@@ -247,10 +247,31 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(checkout.stalled_calls, 1)
         self.assertIn("def run()", checkout.call("read", {"path": "app.py"}))
         self.assertEqual(checkout.stalled_calls, 0)
-        for query in ("none", "unmatched"):
-            self.assertFalse(checkout.call("search", {"query": query, "prefix": ""}))
+        for count, query in enumerate(("none", "unmatched"), 1):
+            feedback = checkout.call("search", {"query": query, "prefix": ""})
+            self.assertIn("synthesize a proposal", feedback)
+            self.assertIn("read a known relevant file", feedback)
+            self.assertIn("do not continue searching", feedback)
+            self.assertEqual(checkout.stalled_calls, count)
         with self.assertRaisesRegex(ContractError, "no progress"):
             checkout.call("search", {"query": "absent", "prefix": ""})
+
+    def test_repeated_empty_search_still_counts_stalls_and_guides_synthesis(self):
+        checkout = Checkout(str(self.path))
+        request = {"query": "no-such-match", "prefix": ""}
+        first = checkout.call("search", request)
+        self.assertIn("synthesize a proposal", first)
+        self.assertEqual(checkout.stalled_calls, 1)
+        before = checkout.bytes_read
+        second = checkout.call("search", request)
+        self.assertIn("synthesize a proposal", second)
+        self.assertIn("Repeated identical request", second)
+        self.assertEqual(checkout.stalled_calls, 2)
+        self.assertEqual(checkout.bytes_read, before)
+        with self.assertRaisesRegex(ContractError, "exploration made no progress"):
+            checkout.call("search", request)
+        self.assertEqual(checkout.stalled_calls, LIMITS.no_progress_calls)
+        self.assertEqual(checkout.calls, LIMITS.no_progress_calls)
 
     def test_repeat_loop_counts_tool_calls_and_terminates(self):
         checkout = Checkout(str(self.path))
@@ -336,6 +357,25 @@ class ExplorationTests(unittest.TestCase):
         self.assertIn("issue-planner analysis: exploration made no progress", stderr.getvalue())
         self.assertIn("Exploration: tool=search category=identical-repeat calls=4 stalled=3", stderr.getvalue())
         self.assertEqual(model.call.call_count, LIMITS.no_progress_calls + 1)
+
+    def test_analysis_runner_empty_search_feedback_then_fails_closed(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        output = lambda index: [{"type": "function_call", "name": "search", "call_id": str(index),
+                                 "arguments": json.dumps({"query": f"unmatched-{index}", "prefix": ""})}]
+        model = Mock(end=time.monotonic() + 20, calls=0, input_used=0, output_used=0)
+        model.call.side_effect = [output(index) for index in range(3)]
+        model.estimated_cost.return_value = 0
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 1)
+        self.assertIn("Exploration: tool=search category=empty-result calls=3 stalled=3", stderr.getvalue())
+        self.assertIn("issue-planner analysis: exploration made no progress", stderr.getvalue())
+        self.assertEqual(model.call.call_count, 3)
+        self.assertIn("synthesize a proposal", model.call.call_args_list[2].args[0][-1]["output"])
 
     def test_analysis_runner_rejects_seventeenth_model_call_before_network(self):
         source = requirements("Example", "- [ ] Keep the example working")

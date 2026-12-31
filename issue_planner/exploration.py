@@ -12,6 +12,12 @@ from .contract import ContractError, canonical, fields, require
 from .limits import LIMITS
 
 
+EMPTY_SEARCH_FEEDBACK = (
+    "No search matches; do not continue searching; synthesize a proposal "
+    "from evidence already gathered or read a known relevant file."
+)
+
+
 def visible_path(path):
     parts = PurePosixPath(path).parts
     return bool(parts) and PurePosixPath(path).as_posix() == path and all(
@@ -139,12 +145,15 @@ class Checkout:
               f"stalled={self.stalled_calls} bytes={self.bytes_read} "
               f"inspected={len(self.inspected)}", file=sys.stderr)
         require(self.stalled_calls < LIMITS.no_progress_calls, "exploration made no progress")
+        response = EMPTY_SEARCH_FEEDBACK if name == "search" and not result else result
         if repeated_request:
-            return result + ("\n" if result else "") + (
-                "Repeated identical request: cached result above. "
-                "Narrow the search or read a different tracked file."
-            )
-        return result
+            guidance = ("Repeated identical request: cached result above. "
+                        "Narrow the search or read a different tracked file.")
+            if not result:
+                guidance = ("Repeated identical request: cached empty result above. "
+                            "Use known evidence or read a different tracked file.")
+            return response + ("\n" if response else "") + guidance
+        return response
 
     def _search(self, query, prefix):
         require(isinstance(query, str) and 1 <= len(query) <= LIMITS.search_query,
