@@ -180,6 +180,22 @@ Transport failures are not retried automatically. Provider errors and bounds
 appear in the job log without printing prompts, credentials, or raw provider
 errors.
 
+Each exploration call that yields a result permanently logs only its fixed tool
+type (`search` or `read`), a fixed progress category (`identical-repeat`,
+`empty-result`, `already-seen`, or `new-information`), and cumulative tool
+calls, consecutive stalled calls, repository bytes read and inspected-path
+count. The call that trips the no-progress limit is logged before the failure.
+No query, path, result, file content or credential is logged. This is
+failure-legibility instrumentation, not temporary debug output or permission
+to change the no-progress threshold. [Run 53037208481](https://github.com/r0w4n/central-integration/actions/runs/53037208481)
+failed after 15 tool calls and 10 model calls, with 67/234 paths inspected,
+178,391/300,000 bytes, 84,284 provider input and 919 output tokens and
+$0.009777 reserved. Its log showed only the final no-progress error: the
+last three calls lacked new information, but whether they were repeated
+requests, empty results or already-seen outputs is unknowable from that run.
+Use the fixed-category trace on a fresh fixture to diagnose the sequence;
+do not relax the bound without evidence.
+
 The model-call ceiling first rose from 7 to 12. The pinned 234-path Pallets
 Click calibration
 [run 53031330997](https://github.com/r0w4n/central-integration/actions/runs/53031330997)

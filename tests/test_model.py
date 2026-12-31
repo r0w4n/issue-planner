@@ -268,6 +268,44 @@ class ExplorationTests(unittest.TestCase):
             with self.assertRaisesRegex(ContractError, "tool call budget"):
                 checkout.call("search", request)
 
+    def test_exploration_trace_categories_counters_and_redaction(self):
+        checkout = Checkout(str(self.path))
+        secret = "PRIVATE_QUERY_OR_RESULT"
+        with patch.object(checkout, "_search", side_effect=[
+            secret, secret, "new result", "", "", "",
+        ]), redirect_stderr(io.StringIO()) as stderr:
+            checkout.call("search", {"query": secret, "prefix": ""})
+            checkout.call("search", {"query": secret, "prefix": ""})
+            checkout.call("search", {"query": "different", "prefix": ""})
+            checkout.call("search", {"query": "new", "prefix": ""})
+            checkout.call("search", {"query": "empty1", "prefix": ""})
+            checkout.call("search", {"query": "empty2", "prefix": ""})
+            with self.assertRaisesRegex(ContractError, "no progress"):
+                checkout.call("search", {"query": "empty3", "prefix": ""})
+        lines = stderr.getvalue().splitlines()
+        self.assertEqual(lines, [
+            f"Exploration: tool=search category=new-information calls=1 stalled=0 bytes=0 inspected=0",
+            f"Exploration: tool=search category=identical-repeat calls=2 stalled=1 bytes=0 inspected=0",
+            f"Exploration: tool=search category=already-seen calls=3 stalled=2 bytes=0 inspected=0",
+            f"Exploration: tool=search category=new-information calls=4 stalled=0 bytes=0 inspected=0",
+            "Exploration: tool=search category=empty-result calls=5 stalled=1 bytes=0 inspected=0",
+            "Exploration: tool=search category=empty-result calls=6 stalled=2 bytes=0 inspected=0",
+            "Exploration: tool=search category=empty-result calls=7 stalled=3 bytes=0 inspected=0",
+        ])
+        self.assertNotIn(secret, stderr.getvalue())
+        self.assertEqual(checkout.calls, 7)
+
+    def test_read_trace_does_not_print_path_or_file_content(self):
+        (self.path / "app.py").write_text("PRIVATE_FILE_CONTENT\n", encoding="utf-8")
+        checkout = Checkout(str(self.path))
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertIn("PRIVATE_FILE_CONTENT", checkout.call("read", {"path": "app.py"}))
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "Exploration: tool=read category=new-information calls=1 stalled=0 bytes=21 inspected=1",
+        ])
+        self.assertNotIn("app.py", stderr.getvalue())
+        self.assertNotIn("PRIVATE_FILE_CONTENT", stderr.getvalue())
+
     def test_repeated_read_uses_cached_bytes_not_the_checkout(self):
         checkout = Checkout(str(self.path))
         request = {"path": "app.py"}
@@ -296,6 +334,7 @@ class ExplorationTests(unittest.TestCase):
                 redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
             self.assertEqual(analyse.main(), 1)
         self.assertIn("issue-planner analysis: exploration made no progress", stderr.getvalue())
+        self.assertIn("Exploration: tool=search category=identical-repeat calls=4 stalled=3", stderr.getvalue())
         self.assertEqual(model.call.call_count, LIMITS.no_progress_calls + 1)
 
     def test_analysis_runner_rejects_seventeenth_model_call_before_network(self):

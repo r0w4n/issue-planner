@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 from pathlib import PurePosixPath
 
 from .contract import ContractError, canonical, fields, require
@@ -121,9 +122,22 @@ class Checkout:
         # model has already received. A capped scan reports territory it
         # eliminated plus a query-specific narrowing instruction, so distinct
         # capped searches are progress, not stalls.
-        repeated = repeated_request or not result or result in self.results
-        self.stalled_calls = self.stalled_calls + 1 if repeated else 0
+        if repeated_request:
+            category = "identical-repeat"
+        elif not result:
+            category = "empty-result"
+        elif result in self.results:
+            category = "already-seen"
+        else:
+            category = "new-information"
+        self.stalled_calls = self.stalled_calls + 1 if category != "new-information" else 0
         self.results.add(result)
+        # Only fixed labels and integer counters may enter the Actions log.
+        # Never print model parameters, paths, checkout content or tool output.
+        tool_type = "read" if name == "read" else "search" if name == "search" else "unknown"
+        print(f"Exploration: tool={tool_type} category={category} calls={self.calls} "
+              f"stalled={self.stalled_calls} bytes={self.bytes_read} "
+              f"inspected={len(self.inspected)}", file=sys.stderr)
         require(self.stalled_calls < LIMITS.no_progress_calls, "exploration made no progress")
         if repeated_request:
             return result + ("\n" if result else "") + (
