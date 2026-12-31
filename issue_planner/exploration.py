@@ -98,12 +98,13 @@ class Checkout:
             path = parameters["path"]
             require(isinstance(path, str), "tool path must be a string")
             result = self._text(self._read(path, LIMITS.tool_read_bytes))
+            found = bool(result)
         elif name == "search":
             fields(parameters, "query", "prefix")
-            result = self._search(parameters["query"], parameters["prefix"])
+            result, found = self._search(parameters["query"], parameters["prefix"])
         else:
             raise ContractError("unknown model exploration tool")
-        repeated = not result or result in self.results
+        repeated = not found or result in self.results
         self.stalled_calls = self.stalled_calls + 1 if repeated else 0
         self.results.add(result)
         require(self.stalled_calls < LIMITS.no_progress_calls, "exploration made no progress")
@@ -113,17 +114,25 @@ class Checkout:
         require(isinstance(query, str) and 1 <= len(query) <= LIMITS.search_query,
                 "invalid literal search query")
         require(isinstance(prefix, str) and (not prefix or visible_path(prefix)), "invalid search prefix")
+        paths = sorted(path for path in self.paths
+                       if not prefix or path == prefix or path.startswith(prefix + "/"))
+        needle = query.casefold()
+        matches = [path for path in paths if needle in path.casefold()]
+        if matches:
+            return "\n".join(matches[:LIMITS.search_hits]), True
+        remaining = LIMITS.repository_bytes - self.bytes_read
+        require(remaining > 0, "repository read byte budget exhausted")
+        allowance = min(LIMITS.search_scan_bytes, max(0, remaining - LIMITS.tool_read_bytes))
+        end = self.bytes_read + allowance
         hits = []
-        for path in sorted(self.paths):
-            if prefix and path != prefix and not path.startswith(prefix + "/"):
-                continue
-            if query.casefold() in path.casefold():
-                hits.append(path)
-            else:
-                content = self._text(self._read(path, LIMITS.search_file_bytes))
-                match = next((line for line in content.splitlines() if query.casefold() in line.casefold()), "")
-                if match:
-                    hits.append(f"{path}: {match[:LIMITS.search_excerpt]}")
-            if len(hits) == LIMITS.search_hits:
-                break
-        return "\n".join(hits)
+        for index, path in enumerate(paths):
+            if index >= LIMITS.search_scan_files or self.bytes_read == end:
+                hits.append("Content scan capped. Try a narrower path prefix or read a candidate file.")
+                return "\n".join(hits), len(hits) > 1
+            content = self._text(self._read(path, min(LIMITS.search_file_bytes, end - self.bytes_read)))
+            match = next((line for line in content.splitlines() if needle in line.casefold()), "")
+            if match:
+                hits.append(f"{path}: {match[:LIMITS.search_excerpt]}")
+                if len(hits) == LIMITS.search_hits:
+                    break
+        return "\n".join(hits), bool(hits)

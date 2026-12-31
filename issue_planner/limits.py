@@ -11,6 +11,8 @@ class Limits:
     repository_bytes: int = 300_000
     tool_read_bytes: int = 15_000
     search_file_bytes: int = 4_000
+    search_scan_bytes: int = 48_000
+    search_scan_files: int = 24
     search_hits: int = 10
     search_excerpt: int = 180
     search_query: int = 100
