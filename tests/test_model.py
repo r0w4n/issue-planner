@@ -46,6 +46,22 @@ class StreamTests(unittest.TestCase):
             with self.assertRaisesRegex(ContractError, "byte limit"):
                 self.read(sse(terminal([])))
 
+    def test_stream_activity_resets_inactivity_even_without_deltas(self):
+        now = {"t": 0.0}
+
+        class Ticking(io.BytesIO):
+            def readline(self, *args):
+                now["t"] += 10
+                return super().readline(*args)
+
+        events = b"".join(sse({"type": "response.in_progress"}) for _ in range(5))
+        events += sse(terminal([{"type": "message", "role": "assistant",
+                                 "content": [{"type": "output_text", "text": "{}"}]}]))
+        # A reasoning phase that streams lifecycle events every ten seconds is
+        # provider activity, not inactivity; a silent stream still fails closed.
+        result = response_stream(Ticking(events), 400, clock=lambda: now["t"])
+        self.assertEqual(result["status"], "completed")
+
     def test_transient_http_error_cannot_loop_or_expose_provider_content(self):
         transport = Mock(side_effect=HTTPError("url", 503, "secret provider details", {}, None))
         model = GoModel(MODEL, "secret-key", session="fixture", transport=transport)
@@ -121,7 +137,7 @@ class ExplorationTests(unittest.TestCase):
             with self.assertRaisesRegex(ContractError, "tool call budget"):
                 checkout.call("search", {"query": "anything", "prefix": ""})
 
-    def test_broad_search_keeps_budget_for_a_focused_read(self):
+    def _large_checkout(self):
         for number in range(32):
             (self.path / f"docs{number:02d}.md").write_text("other content\n" * 400, encoding="utf-8")
         (self.path / "src").mkdir()
@@ -129,12 +145,24 @@ class ExplorationTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.path), "add", "."], check=True)
         subprocess.run(["git", "-C", str(self.path), "-c", "user.email=test@example.com",
                         "-c", "user.name=Fixture", "commit", "-qm", "large tree"], check=True)
-        checkout = Checkout(str(self.path))
+        return Checkout(str(self.path))
+
+    def test_broad_search_keeps_budget_for_a_focused_read(self):
+        checkout = self._large_checkout()
         reply = checkout.call("search", {"query": "write_dl", "prefix": ""})
         self.assertIn("Content scan capped", reply)
         self.assertLessEqual(checkout.bytes_read, LIMITS.search_scan_bytes)
         self.assertEqual(checkout.call("search", {"query": "formatting", "prefix": ""}), "src/formatting.py")
         self.assertIn("def write_dl", checkout.call("read", {"path": "src/formatting.py"}))
+
+    def test_distinct_capped_searches_are_progress_not_stalls(self):
+        checkout = self._large_checkout()
+        # Three capped searches with distinct queries each eliminate new files
+        # and carry a query-specific instruction; they are not a stall loop.
+        for query in ("write_dl", "term_width", "definition list"):
+            self.assertIn("Content scan capped", checkout.call("search", {"query": query, "prefix": ""}))
+        self.assertEqual(checkout.calls, 3)
+        self.assertEqual(checkout.stalled_calls, 0)
 
     def test_model_must_inspect_and_cannot_choose_administrative_fields(self):
         checkout = Checkout(str(self.path))

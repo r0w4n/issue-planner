@@ -85,6 +85,9 @@ def response_stream(stream, wall_deadline, *, clock=time.monotonic):
         with deadline(min(idle_remaining, wall_remaining), reason):
             line = stream.readline(LIMITS.stream_line_bytes + 1)
         require(bool(line), "provider stream ended without a completed response")
+        # Any received line is provider activity: keepalives and lifecycle
+        # events during a long reasoning phase are not inactivity.
+        progress = clock()
         total += len(line)
         require(total <= LIMITS.stream_bytes and len(line) <= LIMITS.stream_line_bytes,
                 "provider stream exceeds byte limit")
@@ -103,9 +106,6 @@ def response_stream(stream, wall_deadline, *, clock=time.monotonic):
             require(isinstance(response, dict) and response.get("status") == "completed",
                     "provider terminal response is not complete")
             return response
-        if kind in ("response.output_text.delta", "response.function_call_arguments.delta",
-                    "response.reasoning_summary_text.delta") and data.get("delta"):
-            progress = clock()
 
 
 class GoModel:
