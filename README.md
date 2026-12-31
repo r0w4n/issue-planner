@@ -78,6 +78,18 @@ validation has passed.
 
 ## Development
 
+The publisher's journal v1 uses separate App-authored comments with a canonical
+`journal` envelope and a digest link to the preceding record. It records a
+monotonic generation, authenticated readiness, the effective requirements,
+baseline blockers, base commit and expenditure reservation, independent of
+whether inference finishes. It records the complete checked proposal separately
+from publication intent, as well as pre-write child/manifest intents and
+receipts. The journal is retained with the parent for audit and recovery.
+The validator uses the journal's current generation; it never infers currency
+from a manifest's date or presence. Do not edit or delete audit records.
+A broken link, fork, edited record or missing referenced proposal holds the
+generation. A staging record is never an eligibility record.
+
 ```sh
 python3 -m unittest discover -s tests -v
 ```
