@@ -73,7 +73,7 @@ class GitHubFixture:
         self.issues["P"] = replace(parent, children=(*parent.children, child.id))
         self._written("create_child")
 
-    def find_children(self, identity):
+    def find_children(self, identity, *, wait=False):
         if not self.child_read_visible:
             return []
         return [issue for issue in self.issues.values() if issue.body.endswith(f":{identity} -->")]

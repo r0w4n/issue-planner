@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from issue_planner.contract import ContractError, digest, encode_record
 from issue_planner.github import GitHub
@@ -61,3 +61,32 @@ class CursorTests(unittest.TestCase):
         self.api.request = Mock(return_value=advanced)
         with self.assertRaisesRegex(ContractError, "does not match"):
             self.api._verify_cursor("P", [advanced], self.journal)
+
+
+class RecoveryReadTests(unittest.TestCase):
+    def test_repository_and_native_lists_cover_detached_and_recent_children(self):
+        api = GitHub.__new__(GitHub)
+        api.repo_path = "/repos/me/repo"
+        api.number = 1
+        api.publisher = PUBLISHER
+        marker = "<!-- issue-planner:v1:child:identity -->"
+        api._issue_node = lambda identifier: identifier
+        api._as_issue = lambda identifier, author: (identifier, author)
+
+        def row(identifier, body=marker):
+            return {"node_id": identifier, "body": body, "user": {"id": PUBLISHER["bot_id"]}}
+
+        initial = [row("attached", "old body"), row("detached")]
+        api.pages = Mock(side_effect=[initial, [row("attached")]])
+        matches = api._scan_children(marker)
+        self.assertEqual(set(matches), {("attached", 22), ("detached", 22)})
+        self.assertIn("state=all", api.pages.call_args_list[0].args[0])
+        self.assertNotIn("creator=", api.pages.call_args_list[0].args[0])
+
+    def test_empty_post_write_read_retries_reads_only(self):
+        api = GitHub.__new__(GitHub)
+        api._scan_children = Mock(side_effect=[[], [], ["child"]])
+        with patch("issue_planner.github.time.sleep") as wait:
+            self.assertEqual(api.find_children("identity", wait=True), ["child"])
+        self.assertEqual(api._scan_children.call_count, 3)
+        self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])

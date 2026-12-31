@@ -66,8 +66,11 @@ def run(event, env, connect=environment_github, pause=time.sleep):
     github = connect(number)
     live = github.read()
     view = live.snapshot
-    title = FIXTURE_TITLE + ("cancellation" if command in ("fixed-interrupt", "fixed-recover") else "publication")
-    titles = {title} if command != "fixed-validate" else {FIXTURE_TITLE + kind for kind in ("publication", "cancellation")}
+    fixtures = {
+        "fixed-publish": ("publication",), "fixed-interrupt": ("cancellation",),
+        "fixed-recover": ("publication", "cancellation"), "fixed-validate": ("publication", "cancellation"),
+    }
+    titles = {FIXTURE_TITLE + kind for kind in fixtures[command]}
     require(view.sources["title"] in titles and view.sources["body"].strip() == FIXTURE_BODY
             and not view.sources["amendments"] and not view.sources["answers"], "not a fixed protocol fixture")
     require(not github.request(github.issue_path)["labels"], "fixture must remain unlabelled")

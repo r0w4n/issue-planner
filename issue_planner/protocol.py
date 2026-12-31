@@ -259,8 +259,8 @@ class Planner:
             pass
         return self._reconcile_manifest(journal)
 
-    def _matching_child(self, view, identity, contract):
-        matches = self.port.find_children(identity)
+    def _matching_child(self, view, identity, contract, *, wait=False):
+        matches = self.port.find_children(identity, wait=wait)
         require(len(matches) <= 1, "multiple issues claim the deterministic child identity")
         if not matches:
             return None
@@ -277,7 +277,7 @@ class Planner:
         number = attempt.generation.number
         key = item["key"]
         identity, contract = child_contract(view, number, item)
-        child_id = self._matching_child(view, identity, contract)
+        child_id = self._matching_child(view, identity, contract, wait=key in attempt.children)
         if key not in attempt.children:
             require(child_id is None, "unrecorded staged child requires owner reconciliation")
             journal = self._append(journal, number, "child_intent", {"key": key})
@@ -287,7 +287,7 @@ class Planner:
                 self.port.create_child(contract["title"], contract["body"])
             except AmbiguousWrite:
                 pass
-            child_id = self._matching_child(view, identity, contract)
+            child_id = self._matching_child(view, identity, contract, wait=True)
         require(child_id is not None, f"child create outcome uncertain for slice {key}; no recreation")
         known = journal.current.children[key]
         if known is not None:

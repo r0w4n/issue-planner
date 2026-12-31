@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from contextlib import nullcontext
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -24,6 +25,7 @@ MAX_PAGES = 10
 MAX_RESPONSE_BYTES = 8_000_000
 API_TIMEOUT_SECONDS = 10
 MAX_GRAPH_ISSUES = 100
+RECOVERY_READ_DELAYS = (0, 1, 2, 4, 8)
 AMEND = "/planner amend"
 ANSWER = re.compile(r"/planner answer ([1-9][0-9]*)")
 CHILD_MARKER = re.compile(re.escape(f"{MARKER}child:") + r"[0-9a-f]{64} -->$")
@@ -54,7 +56,6 @@ class GitHub:
         self.number = number
         self.owner = owner
         self.todo = todo
-        self.slug = slug
         self.opener = build_opener(NoRedirect())
         repository_object = self.request(self.repo_path)
         require(repository_object["owner"]["type"] == "User" and repository_object["owner"]["id"] == owner,
@@ -374,11 +375,26 @@ class GitHub:
             write=True,
         )
 
-    def find_children(self, identity):
+    def find_children(self, identity, *, wait=False):
         marker = f"{MARKER}child:{identity} -->"
+        for delay in RECOVERY_READ_DELAYS if wait else (0,):
+            if delay:
+                time.sleep(delay)
+            matches = self._scan_children(marker)
+            if matches:
+                return matches
+        return []
+
+    def _scan_children(self, marker):
         matches = []
-        path = f"{self.repo_path}/issues?state=all&creator={quote(self.slug + '[bot]', safe='')}&sort=created&direction=desc"
-        for row in self.pages(path):
+        # Neither a creator-filtered listing nor native membership alone is a
+        # complete recovery lookup. Merge complete repository and native reads;
+        # the latter can expose a new child before the issue listing catches up.
+        path = f"{self.repo_path}/issues?state=all&sort=created&direction=desc"
+        rows = {row["node_id"]: row for row in self.pages(path)}
+        for row in self.pages(f"{self.issue_path}/sub_issues"):
+            rows[row["node_id"]] = row
+        for row in rows.values():
             if "pull_request" in row or (row["user"] or {}).get("id") != self.publisher["bot_id"]:
                 continue
             identifier = row["node_id"]
