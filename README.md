@@ -162,11 +162,14 @@ unverifiable responses retain their full reservation and fail closed; the
 attempt-level expenditure reservation remains consumed. The aggregate output
 ceiling and the per-call ceiling do not change. Pricing uses conservative rates for
 this one explicit model; unknown models/prices, reported usage beyond quota,
-unclean terminal streams, repeated identical tool operations, and a sequence
-of empty or repeated exploration results fail closed. Corrective requests for
-invalid proposal output count against the existing reservation and the same
-call and time limits. Transport failures are not retried
-automatically. Provider errors and bounds appear in the job log without
+and unclean terminal streams fail closed. An identical tool request returns
+its cached result with explicit repeat guidance, still consumes one of the
+finite tool calls and counts as no progress; it does not reread repository
+bytes. A sequence of repeated or empty exploration results fails closed
+at the no-progress bound. Corrective requests for invalid proposal output
+count against the existing reservation and the same call and time limits.
+Transport failures are not retried automatically. Provider errors and bounds
+appear in the job log without
 printing prompts, credentials, or raw provider errors.
 
 ## Manifest v1
@@ -325,8 +328,10 @@ The completed-call accounting fix above leaves numeric limits unchanged.
 The fresh [run 53030090325](https://github.com/r0w4n/central-integration/actions/runs/53030090325)
 passed that earlier bound, then stopped on an identical repeated exploration
 request after 65 files, 248,213 bytes, 10 tool calls, six model calls,
-47,653 input and 534 output tokens. Repeated requests remain rejected rather
-than consuming further model budget; the quality gate was not reached. This
+47,653 input and 534 output tokens. That run terminated on the first
+identical exploration request; the quality gate was not reached. Subsequent
+code returns cached results with repeat guidance under the same tool-call
+and no-progress bounds, pending a fresh hosted calibration. This
 realistic repository-scale calibration is release-blocking under issue #1:
 the successful small-checkout publication does not replace it.
 

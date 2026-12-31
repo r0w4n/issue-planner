@@ -1,9 +1,11 @@
 import io
 import json
+import os
 import subprocess
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import replace
 from email.message import Message
 from pathlib import Path
@@ -11,6 +13,7 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from issue_planner.contract import ContractError, owner_criteria, requirements
+from issue_planner import analyse
 from issue_planner.exploration import Checkout
 from issue_planner.limits import LIMITS, MODEL
 from issue_planner.model import GoModel, _proposal, explore, response_stream
@@ -166,13 +169,66 @@ class ExplorationTests(unittest.TestCase):
 
     def test_repeated_tools_and_no_progress_terminate(self):
         checkout = Checkout(str(self.path))
-        checkout.call("search", {"query": "run", "prefix": ""})
-        with self.assertRaisesRegex(ContractError, "identical"):
-            checkout.call("search", {"query": "run", "prefix": ""})
+        original = checkout.call("search", {"query": "run", "prefix": ""})
+        before = checkout.bytes_read
+        again = checkout.call("search", {"query": "run", "prefix": ""})
+        self.assertIn(original, again)
+        self.assertIn("Repeated identical request", again)
+        self.assertEqual(checkout.bytes_read, before)
+        self.assertEqual(checkout.calls, 2)
+        self.assertEqual(checkout.stalled_calls, 1)
+        self.assertIn("def run()", checkout.call("read", {"path": "app.py"}))
+        self.assertEqual(checkout.stalled_calls, 0)
         for query in ("none", "unmatched"):
             self.assertFalse(checkout.call("search", {"query": query, "prefix": ""}))
         with self.assertRaisesRegex(ContractError, "no progress"):
             checkout.call("search", {"query": "absent", "prefix": ""})
+
+    def test_repeat_loop_counts_tool_calls_and_terminates(self):
+        checkout = Checkout(str(self.path))
+        request = {"query": "run", "prefix": ""}
+        checkout.call("search", request)
+        original_bytes = checkout.bytes_read
+        for repeat in range(1, LIMITS.no_progress_calls):
+            self.assertIn("Repeated identical request", checkout.call("search", request))
+            self.assertEqual(checkout.stalled_calls, repeat)
+        with self.assertRaisesRegex(ContractError, "no progress"):
+            checkout.call("search", request)
+        self.assertEqual(checkout.calls, LIMITS.no_progress_calls + 1)
+        self.assertEqual(checkout.bytes_read, original_bytes)
+        with patch("issue_planner.exploration.LIMITS", replace(LIMITS, tool_calls=checkout.calls)):
+            with self.assertRaisesRegex(ContractError, "tool call budget"):
+                checkout.call("search", request)
+
+    def test_repeated_read_uses_cached_bytes_not_the_checkout(self):
+        checkout = Checkout(str(self.path))
+        request = {"path": "app.py"}
+        content = checkout.call("read", request)
+        amount = checkout.bytes_read
+        (self.path / "app.py").unlink()
+        (self.path / "app.py").symlink_to("/etc/passwd")
+        repeated = checkout.call("read", request)
+        self.assertIn(content, repeated)
+        self.assertIn("Repeated identical request", repeated)
+        self.assertEqual(checkout.bytes_read, amount)
+        self.assertEqual(checkout.inspected, {"app.py"})
+
+    def test_analysis_runner_reports_repeat_loop_as_failed_attempt(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        output = lambda identifier: [{"type": "function_call", "name": "search",
+                                      "call_id": identifier, "arguments": '{"query":"run","prefix":""}'}]
+        model = Mock(end=time.monotonic() + 20, calls=0, input_used=0, output_used=0)
+        model.call.side_effect = [output(str(index)) for index in range(LIMITS.no_progress_calls + 1)]
+        model.estimated_cost.return_value = 0
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 1)
+        self.assertIn("issue-planner analysis: exploration made no progress", stderr.getvalue())
+        self.assertEqual(model.call.call_count, LIMITS.no_progress_calls + 1)
 
     def test_file_bytes_and_call_budgets_are_cumulative(self):
         checkout = Checkout(str(self.path))

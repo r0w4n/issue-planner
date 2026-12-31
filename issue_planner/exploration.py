@@ -28,7 +28,7 @@ class Checkout:
         self.paths = self._tracked()
         self.bytes_read = 0
         self.calls = 0
-        self.seen = set()
+        self.seen = {}
         self.results = set()
         self.stalled_calls = 0
         self.inspected = set()
@@ -91,9 +91,10 @@ class Checkout:
         self.calls += 1
         require(self.calls <= LIMITS.tool_calls, "tool call budget exhausted")
         identity = canonical([name, parameters])
-        require(identity not in self.seen, "identical exploration request repeated")
-        self.seen.add(identity)
-        if name == "read":
+        repeated_request = identity in self.seen
+        if repeated_request:
+            result = self.seen[identity]
+        elif name == "read":
             fields(parameters, "path")
             path = parameters["path"]
             require(isinstance(path, str), "tool path must be a string")
@@ -103,14 +104,21 @@ class Checkout:
             result = self._search(parameters["query"], parameters["prefix"])
         else:
             raise ContractError("unknown model exploration tool")
+        if not repeated_request:
+            self.seen[identity] = result
         # No progress means no new information: an empty result, or one the
         # model has already received. A capped scan reports territory it
         # eliminated plus a query-specific narrowing instruction, so distinct
         # capped searches are progress, not stalls.
-        repeated = not result or result in self.results
+        repeated = repeated_request or not result or result in self.results
         self.stalled_calls = self.stalled_calls + 1 if repeated else 0
         self.results.add(result)
         require(self.stalled_calls < LIMITS.no_progress_calls, "exploration made no progress")
+        if repeated_request:
+            return result + ("\n" if result else "") + (
+                "Repeated identical request: cached result above. "
+                "Narrow the search or read a different tracked file."
+            )
         return result
 
     def _search(self, query, prefix):
