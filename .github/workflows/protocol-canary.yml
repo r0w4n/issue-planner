@@ -1,0 +1,56 @@
+name: Issue planner fixed protocol canary
+
+on:
+  workflow_call:
+    inputs:
+      owner-id:
+        type: number
+        required: true
+      todo-id:
+        type: number
+        required: true
+    secrets:
+      app-id:
+        required: true
+      app-private-key:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-planner-${{ github.repository_id }}
+  cancel-in-progress: false
+
+jobs:
+  protocol:
+    name: Exercise fixed publication protocol
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - name: Validate fixture dispatch and App configuration
+        env:
+          PLANNER_OWNER_ID: ${{ inputs.owner-id }}
+          PLANNER_APP_ID: ${{ secrets.app-id }}
+          PLANNER_APP_PRIVATE_KEY: ${{ secrets.app-private-key }}
+        run: python3 -m tests.hosted_protocol check
+      - id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.app-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-issues: write
+      - name: Run fixed proposal or reconcile staged publication
+        env:
+          PLANNER_APP_ID: ${{ secrets.app-id }}
+          PLANNER_APP_TOKEN: ${{ steps.publisher.outputs.token }}
+          PLANNER_INSTALLATION_ID: ${{ steps.publisher.outputs.installation-id }}
+          PLANNER_APP_SLUG: ${{ steps.publisher.outputs.app-slug }}
+          PLANNER_OWNER_ID: ${{ inputs.owner-id }}
+          PLANNER_TODO_ID: ${{ inputs.todo-id }}
+        run: python3 -u -m tests.hosted_protocol

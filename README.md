@@ -65,6 +65,18 @@ external and local work are not observable. Existing manual children, a parent
 that is itself a sub-issue, and cross-repository dependencies require owner
 reconciliation.
 
+Hosted Actions observed the [deliberate transition](https://github.com/r0w4n/central-integration/actions/runs/52945255358/attempts/1)
+and the [assignment-induced transition](https://github.com/r0w4n/central-integration/actions/runs/52945538822).
+Both delivered previous status `2`, destination `3` and owner actor `6553343`;
+assignment also exposed an assignee. Neither payload exposed a transition ID.
+The [owner confirmation](https://github.com/r0w4n/central-integration/actions/runs/52945326731)
+persisted [App-authored readiness](https://github.com/r0w4n/central-integration/issues/117#issuecomment-8250971151)
+and the [withdrawal](https://github.com/r0w4n/central-integration/actions/runs/52945447274)
+persisted an irreversible invalidation. [Replaying the first event in the
+later Todo period](https://github.com/r0w4n/central-integration/actions/runs/52945255358/attempts/2)
+still required confirmation, even with matching actor, live status, content
+and assignee count.
+
 ### Requirements conventions
 
 An owner amendment is a fresh comment whose first line is `/planner amend`
