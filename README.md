@@ -2,6 +2,79 @@
 
 Standalone GitHub issue planner. The contract is specified in [issue #1](https://github.com/r0w4n/issue-planner/issues/1).
 
+## Release status
+
+This revision contains the contract, deterministic publication protocol and
+readiness feasibility workflow. The workflow observes native transitions,
+accepts explicit owner confirmation, reconciles observable invalidation, and
+records readiness. It does not yet run model inference or publish plans on
+GitHub. Hosted and real-model acceptance are release blockers.
+
+## Readiness canary installation
+
+For a user-owned GitHub.com repository, install a dedicated GitHub App with
+Issues read/write, Contents read and Metadata read. It does not need Projects
+permissions. Set the App ID and private key as repository Actions secrets.
+Reserve those credentials for trusted execution. Repository administrators
+and principals who can modify trusted workflows or obtain the credentials are
+inside the publisher trust boundary. Protect the default branch and workflow
+modifications; never run consumer code or model output in the publisher job.
+The job checks out this repository at the defining workflow's SHA, without
+persisting checkout credentials. The App token is restricted to the caller's
+repository; no publisher credentials are passed to analysis.
+
+Use a thin default-branch caller with `issues: [status_changed]` and explicit
+`workflow_dispatch` inputs `issue_number` (string) and `command` (`confirm`
+or `inspect`). Pass `owner-id`, `todo-id`, and `model`, and map all three
+secrets (`app-id`, `app-private-key`, `opencode-go-api-key`) by name; do not
+inherit secrets. No inferred model or fallback is used. Savant on OpenCode Go,
+`opencode-go/subq-savant-1.5`, is the sole intended initial provider/model;
+the feasibility job does not receive its key or perform inference.
+
+Read the immutable personal owner ID from the repository owner object. Discover
+the exact numeric native Todo ID by comparing an explicitly moved fixture's
+live issue REST status with the repository's GraphQL planning statuses. The
+central-integration canary fixture is
+[#117](https://github.com/r0w4n/central-integration/issues/117): owner `6553343`,
+Todo `3` (GraphQL `IS_kgAD`), Backlog `2` (GraphQL `IS_kgAC`). The fixture is
+unlabelled and no implementation is requested. The entry in Central that admits
+implementation requires an `ai-task` label; do not apply it to the fixture or
+its children. Do not run a consumer rollout with overlapping admission.
+
+Issue events and dispatch discovery use the caller on its default branch.
+For canaries the caller pins the planner PR SHA. Switch the installation to
+`@main` after the planner merges. Rerunning all jobs can resolve a named
+reusable workflow ref again; rerunning an individual or failed job reuses that
+reusable workflow commit from the original attempt. Neither rerun establishes
+new readiness. A fresh owner `confirm` dispatch can record evidence while the
+issue remains in Todo; `inspect` checks existing records and observable
+invalidation. Manual dispatch on a non-default branch is rejected. Reconciliation
+in this feasibility revision is owner-dispatched; there is no scheduled sweep.
+
+Native status changes can be automatic or stale. In a
+[live REST/GraphQL probe of #117](https://github.com/r0w4n/central-integration/issues/117#issuecomment-8250312427),
+Todo was visible, but neither issue timeline reported the transition.
+A second `Backlog → Todo` period in two serial mutations had the same
+`updatedAt` for both mutations. These API observations are not evidence of the
+hosted Actions payload. The workflow holds native events for owner confirmation
+until transition currency can be proven; matching live status, actor and content
+do not prove it. Assignment, null previous state, reopening and transfer do not
+establish authority. A visible Backlog or closed-not-planned state invalidates
+active readiness. Linked active PRs and `/planner hold` are observable holds;
+external and local work are not observable. Existing manual children, a parent
+that is itself a sub-issue, and cross-repository dependencies require owner
+reconciliation.
+
+### Requirements conventions
+
+An owner amendment is a fresh comment whose first line is `/planner amend`
+followed by the amendment text. Use `/planner answer <generation>` followed
+by the answer text for questions published by that clarification generation.
+Post corrections as new comments. Edited commands and non-owner issue edits
+require reconciliation. The parent title and body are authoritative, followed
+by amendments in creation order, then answers in creation order. Ordinary
+discussion and priority changes do not enter the effective requirements.
+
 ## Manifest v1
 
 The manifest is a single comment on the parent, starting with `<!-- issue-planner:v1:manifest`,
@@ -76,7 +149,7 @@ completed only after all required children complete without abandonment or
 invalidation, all coverage evidence is present, and any required integration
 validation has passed.
 
-## Development
+## Publication and recovery
 
 The publisher's journal v1 uses separate App-authored comments with a canonical
 `journal` envelope and a digest link to the preceding record. It records a
@@ -89,6 +162,31 @@ The validator uses the journal's current generation; it never infers currency
 from a manifest's date or presence. Do not edit or delete audit records.
 A broken link, fork, edited record or missing referenced proposal holds the
 generation. A staging record is never an eligibility record.
+The live adapter verifies the chain against a pinned App-authored cursor.
+Before each new journal event the App advances the cursor to that event's
+digest. A missing cursor or mismatched head holds publication and validation;
+an older suffix cannot become current by deletion. The cursor occupies the
+parent's pinned comment slot, so a pre-existing human pin is held for
+reconciliation. An interrupted cursor advance can leave a recoverable
+diagnostic rather than a verifiable journal; this revision does not repair it
+automatically.
+
+Each child, dependency and manifest write has a preceding read-back-confirmed
+intent. Recovery looks up what actually exists, including closed or detached
+children and readable edits to identities. No write is repeated when its
+outcome is uncertain. This also holds if the runner died immediately after
+recording intent, before anyone can prove whether it contacted GitHub. Preserve
+orphaned staged children for owner reconciliation; no cleanup adopts or deletes
+them. Before publication the publisher verifies the native hierarchy and graph
+and revalidates prerequisites after recording manifest intent. A change racing
+the final write is checked again by the consumer validator.
+
+The GitHub adapter's API ceilings are defined in
+[`github.py`](issue_planner/github.py); oversized, partial or unprovable
+reads stop the workflow with a diagnostic. The workflow preflight has an
+internal wall-clock limit defined in [`runner.py`](issue_planner/runner.py).
+
+## Development
 
 ```sh
 python3 -m unittest discover -s tests -v

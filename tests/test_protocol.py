@@ -1,6 +1,6 @@
+import json
 import threading
 import unittest
-import json
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -206,6 +206,39 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual("manifest" in self.github.writes, boundary == "manifest")
                 self.assertFalse(self.github.verdict().authorised)
                 self.assertEqual(self.github.issues["P"].body, SOURCES["body"])
+
+    def test_requirements_edit_racing_manifest_commit_is_invalidated_irreversibly(self):
+        begin(self.planner)
+
+        def edit(name):
+            if name == "manifest":
+                self.github.issues["P"] = replace(self.github.issues["P"], body="Edited requirement")
+                self.github.source = {**SOURCES, "body": "Edited requirement"}
+                self.github.revision = "f" * 64
+                self.assertEqual(self.github.verdict().validity, "invalid")
+
+        self.github.after_write = edit
+        with self.assertRaisesRegex(ContractError, "invalidated: requirements"):
+            publish(self.planner)
+        self.github.issues["P"] = replace(self.github.issues["P"], body=SOURCES["body"])
+        self.github.source = SOURCES
+        self.github.revision = attempt_data()["revision"]
+        self.assertEqual(self.github.verdict().validity, "superseded")
+
+    def test_changed_original_contract_invalidates_no_split(self):
+        begin(self.planner)
+        base = proposal()
+        criterion = base["criteria"][0]["id"]
+        small = {
+            "outcome": "no_split", "criteria": base["criteria"],
+            "coverage": {criterion: {"owner": "parent", "contributors": [], "evidence": "Tests pass"}},
+            "completion": {"integration_criterion": None},
+        }
+        result = self.planner.stage_and_publish(1, small)
+        self.assertEqual(result.authorised, ("P",))
+        self.github.source = {**SOURCES, "amendments": ["Change observable output"]}
+        self.assertEqual(self.github.verdict().validity, "invalid")
+        self.assertFalse(self.github.verdict().authorised)
 
     def test_manual_children_and_inaccessible_graph_hold(self):
         self.github.issues["P"] = replace(self.github.issues["P"], children=("manual",))

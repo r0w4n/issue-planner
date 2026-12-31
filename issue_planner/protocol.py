@@ -109,14 +109,19 @@ class Planner:
         """Return True only to the invocation that durably reserved inference."""
         return self._authorise(readiness, base, reserve=True)
 
-    def prepare(self, readiness, base):
+    def prepare(self, readiness, base, *, expected_requirements, expected_revision):
         """Record owner readiness before a later step is allowed to reserve spend."""
-        return self._authorise(readiness, base, reserve=False)
+        return self._authorise(
+            readiness, base, reserve=False,
+            expected=(expected_requirements, expected_revision),
+        )
 
-    def _authorise(self, readiness, base, *, reserve):
+    def _authorise(self, readiness, base, *, reserve, expected=None):
         with self.port.exclusive():
             live, journal, _ = self._read()
             view = live.snapshot
+            require(expected is None or expected == (digest(view.sources), view.revision),
+                    "requirements changed while recording readiness")
             attempt = journal.current
             if attempt and not attempt.generation.invalidated:
                 reason = self._invalidation(live, attempt)
