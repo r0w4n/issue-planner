@@ -179,17 +179,15 @@ Transport failures are not retried automatically. Provider errors and bounds
 appear in the job log without printing prompts, credentials, or raw provider
 errors.
 
-The model-call ceiling is **12**. The pinned 234-path Pallets Click calibration
+The model-call ceiling first rose from 7 to 12. The pinned 234-path Pallets
+Click calibration
 [run 53031330997](https://github.com/r0w4n/central-integration/actions/runs/53031330997)
 stopped before its eighth provider call at the former ceiling of 7, after
-52 inspected files, 151,665 of 300,000 read bytes, 10 of 16 tool calls,
+52 inspected files, 151,665 of 300,000 read bytes, 10 tool calls,
 35,771 reported input tokens and 520 reported output tokens. Those measurements
 showed that the call limit, rather than read, tool, output or expenditure
-limits, was the first barrier for the model's incremental exploration. Twelve
-allows five more bounded calls; the thirteenth is rejected before transport.
-All other ceilings, including aggregate input/output, cost, wall time,
-no-progress and repeat handling, remain unchanged. A fresh hosted calibration
-is still required to demonstrate quality within these bounds.
+limits, was the first barrier for the model's incremental exploration. The
+intermediate ceiling of 12 allowed five more bounded calls.
 
 The fresh pinned Click [run 53032281554](https://github.com/r0w4n/central-integration/actions/runs/53032281554)
 reached 57/234 paths, 15 tool calls and all 12 model calls before exhausting
@@ -199,8 +197,23 @@ twelve calls without a completed proposal, so those observations cannot
 justify a credible bytes-to-completion estimate or a new numerical cap.
 Caching previously scanned prefixes and steering filename-first exploration
 are targeted at repeated broad scans without changing the byte, call, output,
-cost, no-progress or time limits. Their repository-scale quality still needs
-a fresh hosted canary.
+cost, no-progress or time limits at that stage.
+
+The fresh [run 53034505452](https://github.com/r0w4n/central-integration/actions/runs/53034505452)
+reached 68/234 paths and 184,825/300,000 repository bytes before its 17th
+tool request was rejected at the former 16-call ceiling. It had already used
+11 of 12 model calls; provider usage was 89,071 input and 1,015 output tokens,
+with $0.044041 reserved against the $0.065 ceiling. Raise tool calls from
+16 to **24** to permit eight more bounded exploration requests. Raise model
+calls from 12 to **16**, too: only one call remained to receive additional
+tool results and produce a final proposal, so a tool-only increase would not
+provide enough headroom for the observed incremental exploration. These
+values are bounded calibration headroom, not a demonstrated
+bytes-to-completion estimate or a quality claim. The 25th tool call and 17th
+model call fail closed before the corresponding operation/transport. Repository
+bytes, aggregate input/output, cost, wall time, no-progress, repeat handling,
+and every other limit remain unchanged. A fresh hosted calibration must
+establish whether the model can complete within these bounds.
 
 ## Manifest v1
 

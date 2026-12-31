@@ -142,19 +142,19 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(transport.call_count, 1)
         self.assertEqual(model.output_reserved, 400)
 
-    def test_twelve_completed_model_calls_allowed_thirteenth_fails_before_network(self):
+    def test_sixteen_completed_model_calls_allowed_seventeenth_fails_before_network(self):
         class CompletedStream(io.BytesIO):
             headers = Message()
 
         CompletedStream.headers["content-type"] = "text/event-stream"
         transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
         model = GoModel(MODEL, "key", session="fixture", transport=transport)
-        for _ in range(12):
+        for _ in range(16):
             self.assertEqual(model.call([]), [])
         with self.assertRaisesRegex(ContractError, "model call budget exhausted"):
             model.call([])
-        self.assertEqual(transport.call_count, 12)
-        self.assertEqual(model.output_used, 4800)
+        self.assertEqual(transport.call_count, 16)
+        self.assertEqual(model.output_used, 6400)
         self.assertLess(model.output_reserved, LIMITS.aggregate_output_tokens)
 
 
@@ -245,7 +245,7 @@ class ExplorationTests(unittest.TestCase):
         self.assertIn("issue-planner analysis: exploration made no progress", stderr.getvalue())
         self.assertEqual(model.call.call_count, LIMITS.no_progress_calls + 1)
 
-    def test_analysis_runner_rejects_thirteenth_model_call_before_network(self):
+    def test_analysis_runner_rejects_seventeenth_model_call_before_network(self):
         source = requirements("Example", "- [ ] Keep the example working")
         ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
 
@@ -257,7 +257,7 @@ class ExplorationTests(unittest.TestCase):
             CompletedStream(sse(terminal([{
                 "type": "function_call", "name": "search", "call_id": str(index),
                 "arguments": json.dumps({"query": f"term{index}", "prefix": ""}),
-            }]))) for index in range(12)
+            }]))) for index in range(16)
         ])
         checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=0)
         checkout.call.side_effect = lambda *_args: f"distinct result {checkout.call.call_count}"
@@ -270,7 +270,40 @@ class ExplorationTests(unittest.TestCase):
                 redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
             self.assertEqual(analyse.main(), 1)
         self.assertIn("issue-planner analysis: model call budget exhausted", stderr.getvalue())
-        self.assertEqual(provider.call_count, 12)
+        self.assertEqual(provider.call_count, 16)
+
+    def test_twenty_four_tool_calls_allowed_twenty_fifth_fails_closed(self):
+        checkout = Checkout(str(self.path))
+        with patch.object(checkout, "_search", side_effect=lambda query, _prefix: f"unique {query}") as search:
+            for index in range(24):
+                self.assertEqual(checkout.call("search", {"query": f"q{index}", "prefix": ""}),
+                                 f"unique q{index}")
+            with self.assertRaisesRegex(ContractError, "tool call budget exhausted"):
+                checkout.call("search", {"query": "q24", "prefix": ""})
+        self.assertEqual(checkout.calls, 25)
+        self.assertEqual(search.call_count, 24)
+
+    def test_analysis_runner_rejects_twenty_fifth_tool_call(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        output = [{"type": "function_call", "name": "search", "call_id": str(index),
+                   "arguments": json.dumps({"query": f"q{index}", "prefix": ""})}
+                  for index in range(25)]
+        model = Mock(end=time.monotonic() + 20, calls=1, input_used=200, output_used=400)
+        model.call.return_value = output
+        model.estimated_cost.return_value = 0
+        checkout = Checkout(str(self.path))
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch.object(checkout, "_search", side_effect=lambda query, _prefix: f"unique {query}") as search, \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 1)
+        self.assertIn("issue-planner analysis: tool call budget exhausted", stderr.getvalue())
+        self.assertEqual(checkout.calls, 25)
+        self.assertEqual(search.call_count, 24)
 
     def test_file_bytes_and_call_budgets_are_cumulative(self):
         checkout = Checkout(str(self.path))
