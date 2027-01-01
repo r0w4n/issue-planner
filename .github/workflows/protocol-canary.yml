@@ -21,6 +21,10 @@ on:
       calibration-sha:
         type: string
         required: true
+      fixture-number:
+        type: string
+        required: false
+        default: ''
     secrets:
       app-id:
         required: true
@@ -99,6 +103,7 @@ jobs:
           PLANNER_APP_SLUG: ${{ steps.publisher.outputs.app-slug }}
           PLANNER_OWNER_ID: ${{ inputs.owner-id }}
           PLANNER_TODO_ID: ${{ inputs.todo-id }}
+          PLANNER_CANARY_ISSUE: ${{ inputs.fixture-number }}
         run: python3 -u -m tests.hosted_model
 
   model:

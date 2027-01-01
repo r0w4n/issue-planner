@@ -19,12 +19,17 @@ def main():
         with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
             event = strict_json(stream.read(2_000_001))
         owner = positive(os.environ.get("PLANNER_OWNER_ID"), "owner user ID")
-        command = event["inputs"]["command"]
+        inputs = event.get("inputs") or {}
+        automatic = os.environ.get("PLANNER_CANARY_ISSUE", "")
+        if automatic:
+            require(inputs.get("command") in (None, "self-calibrate", "model-calibrate")
+                    and not inputs.get("issue_number"), "automatic canary cannot override an explicit fixture")
+        command = "model-calibrate" if automatic else inputs.get("command")
         require(os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
                 and os.environ.get("GITHUB_RUN_ATTEMPT") == "1"
                 and event["sender"]["id"] == owner and command in ("model-confirm", "model-calibrate"),
                 "canary requires an original explicit owner dispatch")
-        issue = positive(event["inputs"].get("issue_number"), "canary issue number")
+        issue = positive(automatic or inputs.get("issue_number"), "canary issue number")
         github = environment_github(issue)
         parent = github.request(github.issue_path)
         title = TITLE if command == "model-confirm" else CALIBRATION_TITLE

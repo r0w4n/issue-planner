@@ -75,6 +75,20 @@ unlabelled and no implementation is requested. The entry in Central that admits
 implementation requires an `ai-task` label; do not apply it to the fixture or
 its children. Do not run a consumer rollout with overlapping admission.
 
+The isolated repository-scale canary may create a fresh issue in native Todo
+without a manual owner move. Its caller uses a separate owner-issued token
+restricted to the canary repository with Issues read/write, only for fixture
+creation, and checks the returned owner ID, exact title, Todo status ID and
+empty labels before handing the issue number to the calibration workflow.
+This is the native issue `status` field, not a Projects-board mutation.
+GitHub's `GITHUB_TOKEN` can set native status with `issues: write` but creates
+bot-authored issues, which the planner correctly rejects. The planner App
+does not gain Projects permission or move issues. The original explicit
+owner dispatch, single-run attempt, live owner-authored parent and Todo
+preflight checks still apply; the reusable canary only accepts a fixture
+number from its own verified creation job. Failures leave the fixture
+unlabelled and do not authorise work.
+
 Issue events and dispatch discovery use the caller on its default branch.
 For canaries the caller pins the planner PR SHA. Switch the installation to
 `@main` after the planner merges. Rerunning all jobs can resolve a named
