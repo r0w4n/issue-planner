@@ -167,10 +167,12 @@ machine-readable clarification manifest remains a separate record that
 authorises no work.
 
 1. As the configured owner, post a new, unedited comment in the same issue
-   thread. Copy the first line from the clarification comment, for example
-   `/planner answer 1`, then answer the questions by number on subsequent lines.
-   Post corrections in a new comment. You can also amend the requirements
-   instead of answering.
+   thread. Copy the command shown in the current clarification comment (for
+   example, `/planner answer 1`) onto the first line of your reply, then answer
+   the questions by number on subsequent lines. Post corrections in a new
+   comment. Replies posted after that generation was invalidated are ignored;
+   earlier answers are retained. Use `/planner amend` to correct an answer from
+   a superseded clarification or to revise the requirements instead of replying.
 2. Leave the issue in Todo. In Actions, start the planner caller on the default
    branch with this issue number and the `confirm` command. Comments alone do
    not start a run. The new dispatch uses authenticated owner answers and their

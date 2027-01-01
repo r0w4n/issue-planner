@@ -292,6 +292,7 @@ class GitHub:
         trusted_clarifications = {}
         answer_context = {}
         authorities = {comment.id: comment for comment in records}
+        positions = {row["node_id"]: (row["created_at"], row["id"]) for row in comment_rows}
         for row in comment_rows:
             if not row["body"].startswith(f"{MARKER}manifest\n"):
                 continue
@@ -305,8 +306,10 @@ class GitHub:
                     and manifest["outcome"] == "needs_clarification"
                     and digest(manifest) == journal.attempts[number - 1].generation.manifest_digest):
                 require(number not in trusted_clarifications, "duplicate clarification manifest")
-                trusted_clarifications[number] = ((row["created_at"], row["id"]), manifest["questions"])
-        for row in sorted(comment_rows, key=lambda item: (item["created_at"], item["id"])):
+                attempt = journal.attempts[number - 1]
+                closed = positions[attempt.invalidation_comment] if attempt.invalidation_comment else None
+                trusted_clarifications[number] = (positions[row["node_id"]], closed, manifest["questions"])
+        for row in sorted(comment_rows, key=lambda item: positions[item["node_id"]]):
             if (row["user"] or {}).get("id") != self.owner:
                 continue
             head, _, body = row["body"].partition("\n")
@@ -314,6 +317,16 @@ class GitHub:
             match = ANSWER.fullmatch(head)
             if head not in (AMEND, "/planner hold", "/planner release") and not match:
                 continue
+            if match:
+                number = int(match[1])
+                require(number in trusted_clarifications, "owner answer does not reference a clarification generation")
+                issued, closed, questions = trusted_clarifications[number]
+                position = positions[row["node_id"]]
+                require(issued < position, "owner answer precedes its clarification")
+                # Retain answers posted while the generation was current. A
+                # later reply cannot affect the successor's requirements.
+                if closed is not None and position >= closed:
+                    continue
             require(row["created_at"] == row["updated_at"], "edited owner command requires a fresh comment")
             comment_edits = self.graphql(
                 """query($id:ID!) { node(id:$id) { ... on IssueComment {
@@ -327,19 +340,14 @@ class GitHub:
                 hold = head == "/planner hold"
                 continue
             require(bool(body.strip()), "empty owner amendment or answer")
-            if head == AMEND:
-                amendments.append(body)
-            else:
-                number = int(match[1])
-                require(number in trusted_clarifications, "owner answer does not reference a clarification generation")
-                issued, questions = trusted_clarifications[number]
-                require(issued < (row["created_at"], row["id"]),
-                         "owner answer does not reference a clarification generation")
+            if match:
                 context = answer_context.setdefault(number, {
                     "generation": number, "questions": questions, "answer_indexes": [],
                 })
                 context["answer_indexes"].append(len(answers))
                 answers.append(body)
+            else:
+                amendments.append(body)
             revisions.append(row["node_id"])
         sources = requirements(parent["title"], parent["body"], amendments, answers)
         active = hold or history["closedByPullRequestsReferences"]["totalCount"] > 0

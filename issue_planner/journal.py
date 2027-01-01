@@ -28,6 +28,7 @@ class Attempt:
     children: dict = field(default_factory=dict)
     edges: dict = field(default_factory=dict)
     manifest: dict | None = None
+    invalidation_comment: str | None = None
 
 
 @dataclass
@@ -188,11 +189,13 @@ def load_journal(repository, parent, publisher, comments):
         if previous is not None:
             token(previous, HEX)
         require(previous not in successors, "forked planning journal")
-        successors[previous] = event
+        successors[previous] = (event, comment.id)
     previous = None
     while previous in successors:
-        event = successors.pop(previous)
+        event, comment_id = successors.pop(previous)
         journal.apply(event)
+        if event["action"] == "invalidate":
+            journal.current.invalidation_comment = comment_id
         previous = journal.records[-1]
     require(not successors, "planning journal is missing a predecessor")
     return journal
