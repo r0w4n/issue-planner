@@ -1,0 +1,98 @@
+name: Issue planner
+
+on:
+  workflow_call:
+    inputs:
+      owner-id:
+        description: Immutable GitHub user ID of the personal repository owner
+        type: number
+        required: true
+      todo-id:
+        description: Numeric native Todo status ID from the REST API
+        type: number
+        required: true
+      model:
+        description: Explicit provider/model identifier
+        type: string
+        required: true
+    secrets:
+      app-id:
+        required: true
+      app-private-key:
+        required: true
+      opencode-go-api-key:
+        required: true
+
+permissions:
+  contents: read
+
+# Repository-wide during preflight. Coalesced pending runs never constitute
+# readiness; all operations re-read live state and durable evidence.
+concurrency:
+  group: issue-planner-${{ github.repository_id }}
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    name: Verify native readiness evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ticket: ${{ steps.readiness.outputs.ticket }}
+    steps:
+      - name: Verify explicit configuration
+        env:
+          APP_ID: ${{ secrets.app-id }}
+          APP_PRIVATE_KEY: ${{ secrets.app-private-key }}
+          MODEL: ${{ inputs.model }}
+        run: |
+          set -eu
+          if [[ ! "$APP_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Planner App ID is missing or invalid."
+            exit 1
+          fi
+          if [[ -z "$APP_PRIVATE_KEY" ]]; then
+            echo "::error::Planner App private key is missing."
+            exit 1
+          fi
+          if [[ "$MODEL" != "opencode-go/subq-savant-1.5" ]]; then
+            echo "::error::Configure the explicit canary model opencode-go/subq-savant-1.5."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - id: publisher
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.app-id }}
+          private-key: ${{ secrets.app-private-key }}
+          permission-contents: read
+          permission-issues: write
+      - id: readiness
+        name: Record or inspect readiness
+        timeout-minutes: 6
+        env:
+          PLANNER_APP_ID: ${{ secrets.app-id }}
+          PLANNER_APP_TOKEN: ${{ steps.publisher.outputs.token }}
+          PLANNER_INSTALLATION_ID: ${{ steps.publisher.outputs.installation-id }}
+          PLANNER_APP_SLUG: ${{ steps.publisher.outputs.app-slug }}
+          PLANNER_OWNER_ID: ${{ inputs.owner-id }}
+          PLANNER_TODO_ID: ${{ inputs.todo-id }}
+        run: python3 -m issue_planner.runner
+
+  execution:
+    needs: readiness
+    if: ${{ needs.readiness.outputs.ticket != '' }}
+    uses: ./.github/workflows/execute-plan.yml
+    with:
+      ticket: ${{ needs.readiness.outputs.ticket }}
+      model: ${{ inputs.model }}
+      owner-id: ${{ inputs.owner-id }}
+      todo-id: ${{ inputs.todo-id }}
+    secrets:
+      app-id: ${{ secrets.app-id }}
+      app-private-key: ${{ secrets.app-private-key }}
+      opencode-go-api-key: ${{ secrets.opencode-go-api-key }}

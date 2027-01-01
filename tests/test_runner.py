@@ -1,0 +1,240 @@
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from issue_planner.contract import ContractError
+from issue_planner import runner
+from issue_planner.runner import dispatch
+from test_protocol import GitHubFixture
+
+
+OWNER = 6553343
+ENV = {
+    "PLANNER_OWNER_ID": str(OWNER), "PLANNER_TODO_ID": "3",
+    "GITHUB_REF": "refs/heads/main", "GITHUB_RUN_ID": "721", "GITHUB_RUN_ATTEMPT": "1",
+}
+
+
+class ActionsFixture(GitHubFixture):
+    default_branch = "main"
+    issue_path = "/repos/example/repo/issues/1"
+    number = 1
+    todo = 3
+
+    def request(self, path):
+        if path != self.issue_path:
+            raise AssertionError("unexpected fixture request")
+        return {
+            "node_id": "P", "user": {"id": OWNER}, "status": {"id": 3, "category": "planned"},
+            "assignees": [], "state": "open", "state_reason": None,
+        }
+
+    def default_sha(self):
+        return "a" * 40
+
+
+def status_event(actor=OWNER):
+    return {
+        "action": "status_changed", "sender": {"id": actor},
+        "status": {"id": 3}, "changes": {"status": {"from": {"id": 2}}},
+        "issue": {"node_id": "P", "number": 1, "user": {"id": OWNER}, "status": {"id": 3}},
+    }
+
+
+def confirmation(actor=OWNER):
+    return {"sender": {"id": actor}, "inputs": {"issue_number": "1", "command": "confirm"}}
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.github = ActionsFixture()
+        self.tickets = []
+
+    def dispatch(self, event_name, event, env=ENV):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            dispatch(event_name, event, env, connect=lambda _: self.github,
+                     write_ticket=lambda key, value: self.tickets.append((key, value)))
+        return output.getvalue()
+
+    def test_matching_late_event_does_not_prove_current_period(self):
+        previous = status_event()
+        self.assertIn("unproven", self.dispatch("issues", previous))
+        self.github.period = "f" * 64
+        self.assertIn("unproven", self.dispatch("issues", previous))
+        self.assertFalse(self.github.writes)
+
+    def test_null_initial_status_and_assignment_hold_without_spend(self):
+        initial = status_event()
+        initial["changes"]["status"]["from"] = None
+        self.assertIn("initial or reopening", self.dispatch("issues", initial))
+        assigned = status_event()
+        assigned["issue"]["assignees"] = [{"id": OWNER}]
+        self.assertIn("assignment", self.dispatch("issues", assigned))
+        self.assertFalse(self.github.writes)
+
+    def test_manual_confirmation_persists_evidence_and_rerun_cannot_invent_it(self):
+        rerun = {**ENV, "GITHUB_RUN_ATTEMPT": "2"}
+        self.assertIn("unpublished", self.dispatch("workflow_dispatch", confirmation(), rerun))
+        self.assertFalse(self.github.writes)
+        self.assertIn("Ignored", self.dispatch("workflow_dispatch", confirmation(123)))
+        self.assertFalse(self.github.writes)
+        self.assertIn("Owner readiness and one expenditure reservation stored",
+                      self.dispatch("workflow_dispatch", confirmation()))
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
+        self.assertEqual(len(self.tickets), 1)
+        attempt = self.github.journal().current
+        self.assertEqual(attempt.readiness["owner"], OWNER)
+        self.assertTrue(attempt.budget_reserved)
+        self.dispatch("workflow_dispatch", confirmation(), rerun)
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
+        self.assertEqual(len(self.tickets), 1)
+
+    def test_reconciliation_never_reserves_again_after_lost_inference(self):
+        self.dispatch("workflow_dispatch", confirmation())
+        with self.assertRaisesRegex(ContractError, "expenditure will not be repeated"):
+            self.dispatch("workflow_dispatch", confirmation(), {**ENV, "GITHUB_RUN_ID": "722"})
+        self.assertEqual(self.github.writes, ["attempt", "reserve"])
+
+    def test_null_or_omitted_retained_children_are_empty_replan_lists(self):
+        for value in (None, "omitted"):
+            with self.subTest(value=value):
+                self.github = ActionsFixture()
+                event = confirmation()
+                event["inputs"]["command"] = "replan"
+                if value != "omitted":
+                    event["inputs"]["retained_children"] = value
+                self.assertIn("reservation stored", self.dispatch("workflow_dispatch", event))
+                self.assertEqual(self.github.journal().current.readiness["decision"]["children"], [])
+
+    def test_runner_failure_after_connection_attempts_sanitised_diagnostic(self):
+        self.github.publisher = {"bot_id": 22}
+        self.github.pages = lambda path: [
+            {"body": comment.body, "user": {"id": comment.author_id}}
+            for comment in self.github.comments
+        ]
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch"}
+            with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                           return_value=self.github), \
+                    patch.object(runner, "emit"):
+                self.assertEqual(runner.main(), 0)
+                self.assertEqual(len(self.tickets), 0)
+                with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    self.assertEqual(runner.main(), 1)
+                self.assertIn("expenditure will not be repeated", stderr.getvalue())
+                self.assertEqual(len(self.github.comments), 3)
+                self.assertEqual(self.github.comments[-1].body,
+                                 "Issue planner run 721: planning requires reconciliation. "
+                                 "See the workflow job log for the failure reason.")
+                self.assertEqual(runner.main(), 1)
+                self.assertEqual(len(self.github.comments), 3)
+
+    def test_ignored_event_does_not_write_diagnostic(self):
+        with patch.object(runner, "diagnostic") as report:
+            self.assertIn("Ignored", self.dispatch("workflow_dispatch", confirmation(123)))
+        report.assert_not_called()
+
+    def test_nondefault_dispatch_never_comments_on_unvalidated_target(self):
+        targets = (
+            {"node_id": "P", "user": {"id": 123}},
+            {"node_id": "P", "user": {"id": OWNER}, "pull_request": {"url": "example"}},
+            {"node_id": "P", "user": {"id": OWNER}, "pull_request": {}},
+            {"node_id": "P", "user": {"id": OWNER},
+             "body": "<!-- issue-planner:v1:child:" + "a" * 64 + " -->"},
+        )
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/topic"}
+            for target in targets:
+                with self.subTest(target=target):
+                    self.github = ActionsFixture()
+                    self.github.publisher = {"bot_id": 22}
+                    self.github.pages = lambda path: []
+                    self.github.request = lambda path: target
+                    with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                                   return_value=self.github):
+                        with contextlib.redirect_stdout(io.StringIO()) as output:
+                            self.assertEqual(runner.main(), 0)
+                    self.assertIn("Ignored", output.getvalue())
+                    self.assertFalse(self.github.comments)
+                    self.assertFalse(self.github.writes)
+
+    def test_unreadable_live_target_fails_without_issue_diagnostic(self):
+        self.github.request = lambda path: (_ for _ in ()).throw(OSError("unavailable"))
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch"}
+            with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                           return_value=self.github), \
+                    patch.object(runner, "diagnostic") as report, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(runner.main(), 1)
+        report.assert_not_called()
+        self.assertIn("issue diagnostic unavailable before live target validation", stderr.getvalue())
+
+    def test_mismatched_event_identity_never_diagnoses_different_issue(self):
+        event = status_event()
+        event["issue"]["node_id"] = "OTHER"
+        with patch.object(runner, "diagnostic") as report, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(ContractError, "issue identity differs"):
+                self.dispatch("issues", event)
+        report.assert_not_called()
+        self.assertIn("issue diagnostic unavailable before live target validation", stderr.getvalue())
+
+    def test_diagnostic_write_failure_does_not_hide_original_runner_error(self):
+        self.github.pages = lambda path: (_ for _ in ()).throw(OSError("unavailable"))
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/topic"}
+            with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                           return_value=self.github), \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(runner.main(), 1)
+        self.assertIn("default branch", stderr.getvalue())
+        self.assertIn("unable to write issue diagnostic", stderr.getvalue())
+
+    def test_evidence_from_nondefault_branch_cannot_authorise(self):
+        with self.assertRaisesRegex(ContractError, "default branch"):
+            self.dispatch("workflow_dispatch", confirmation(), {**ENV, "GITHUB_REF": "refs/heads/topic"})
+        self.assertFalse(self.github.writes)
+
+    def test_requirements_racing_owner_confirmation_are_not_authorised(self):
+        def changed():
+            self.github.source = {**self.github.source, "amendments": ["Changed after confirmation"]}
+            return "a" * 40
+
+        self.github.default_sha = changed
+        with self.assertRaisesRegex(ContractError, "requirements changed while recording readiness"):
+            self.dispatch("workflow_dispatch", confirmation())
+        self.assertFalse(self.github.writes)
+
+    def test_runner_exit_codes_for_unauthorised_and_missing_credentials(self):
+        for actor, expected, log in [(123, 0, "Ignored"), (OWNER, 1, "missing or invalid PLANNER_APP_ID")]:
+            with self.subTest(actor=actor), tempfile.NamedTemporaryFile(mode="w") as stream:
+                json.dump(confirmation(actor), stream)
+                stream.flush()
+                env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                       "GITHUB_EVENT_NAME": "workflow_dispatch", "PLANNER_APP_ID": ""}
+                result = subprocess.run(
+                    [sys.executable, "-m", "issue_planner.runner"], env=env,
+                    text=True, capture_output=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected)
+                self.assertIn(log, result.stdout + result.stderr)
