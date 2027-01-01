@@ -42,10 +42,19 @@ keys. Do not repeat, generate or paraphrase the owner criteria in the output;
 the publisher preserves their exact text. For derived criteria add entries
 {"id":"derived-1","text":"candidate criterion"} to derived_criteria and include
 each ID in coverage. Leave derived_criteria empty if none are needed.
-Preserve scope. Each slice must
-be independently deliverable and executable once prerequisites land. Include
-tests with behaviour. Sequence overlapping work only where there is a real
-dependency. Note constraints and exclusions. Ask rather than invent decisions.
+Preserve scope, stated sequencing and exclusions. Each slice must be independently
+deliverable and executable once prerequisites land. Include tests with behaviour.
+Sequence overlapping work only where there is a real dependency. Prefer to proceed
+with reasonable assumptions, recording material assumptions explicitly in the
+affected slices' constraints. Leave routine technical choices (storage APIs,
+internal representations, module boundaries, or how to validate) to implementers.
+Return needs_clarification only when an unresolved owner product decision would
+make any viable plan materially wrong, such as conflicting required outcomes or an
+undefined scope boundary that changes what must ship. Ask only the minimum
+questions needed to proceed; never ask about already stated or answered decisions.
+When provided, clarification_answers maps previous questions to zero-based
+answer_indexes in requirements.answers. Use those owner decisions as
+requirements, with later corrections taking precedence.
 Never include @ mentions, HTML, bracket syntax, issue-closing syntax, commands
 that affect GitHub administration, labels, priority, or workflow parameters.
 Paths are tracked paths relative to the checkout, such as app.py.
@@ -55,8 +64,9 @@ INSTRUCTION += "\nProposal JSON Schema (no extra fields): " + json.dumps(
 )
 FINAL_INSTRUCTION = (
     "\nFinal synthesis: no further tools are available. Use the code and tests "
-    "already inspected to return one complete proposal JSON now. If evidence "
-    "is insufficient, ask a specific clarification rather than invent a plan."
+    "already inspected to return one complete proposal JSON now. Proceed with "
+    "recorded assumptions unless only the owner can resolve a product decision "
+    "that blocks a viable plan. Do not turn missing implementation detail into questions."
 )
 TOOLS = [
     {
@@ -290,14 +300,17 @@ def _owner_aliases(sources):
             for index, (identifier, text) in enumerate(owner_criteria(sources).items(), 1)}
 
 
-def explore(model, checkout, sources):
+def explore(model, checkout, sources, clarification_answers=()):
+    context = {
+        "requirements": sources,
+        "owner_criteria": {alias: entry["text"] for alias, entry in _owner_aliases(sources).items()},
+        "example_paths": sorted(checkout.paths)[:60],
+    }
+    if clarification_answers:
+        context["clarification_answers"] = clarification_answers
     conversation = [
         {"role": "user", "content": [{
-            "type": "input_text", "text": json.dumps(
-                {"requirements": sources, "owner_criteria": {alias: entry["text"]
-                                                               for alias, entry in _owner_aliases(sources).items()},
-                 "example_paths": sorted(checkout.paths)[:60]}, ensure_ascii=False,
-            ),
+            "type": "input_text", "text": json.dumps(context, ensure_ascii=False),
         }]},
     ]
     ids = set()

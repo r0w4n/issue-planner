@@ -59,6 +59,7 @@ class Snapshot:
     comments: tuple[Comment, ...]
     history: tuple[Generation, ...]
     complete: bool = False
+    clarification_answers: tuple = ()
 
 
 @dataclass(frozen=True)

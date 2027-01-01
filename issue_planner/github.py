@@ -290,6 +290,7 @@ class GitHub:
         revisions.append(history["lastEditedAt"])
         hold = False
         trusted_clarifications = {}
+        answer_context = {}
         authorities = {comment.id: comment for comment in records}
         for row in comment_rows:
             if not row["body"].startswith(f"{MARKER}manifest\n"):
@@ -304,7 +305,7 @@ class GitHub:
                     and manifest["outcome"] == "needs_clarification"
                     and digest(manifest) == journal.attempts[number - 1].generation.manifest_digest):
                 require(number not in trusted_clarifications, "duplicate clarification manifest")
-                trusted_clarifications[number] = row["created_at"]
+                trusted_clarifications[number] = ((row["created_at"], row["id"]), manifest["questions"])
         for row in sorted(comment_rows, key=lambda item: (item["created_at"], item["id"])):
             if (row["user"] or {}).get("id") != self.owner:
                 continue
@@ -330,12 +331,19 @@ class GitHub:
                 amendments.append(body)
             else:
                 number = int(match[1])
-                require(number in trusted_clarifications and trusted_clarifications[number] <= row["created_at"],
-                        "owner answer does not reference a clarification generation")
+                require(number in trusted_clarifications, "owner answer does not reference a clarification generation")
+                issued, questions = trusted_clarifications[number]
+                require(issued < (row["created_at"], row["id"]),
+                         "owner answer does not reference a clarification generation")
+                context = answer_context.setdefault(number, {
+                    "generation": number, "questions": questions, "answer_indexes": [],
+                })
+                context["answer_indexes"].append(len(answers))
                 answers.append(body)
             revisions.append(row["node_id"])
         sources = requirements(parent["title"], parent["body"], amendments, answers)
-        return sources, digest(revisions), hold or history["closedByPullRequestsReferences"]["totalCount"] > 0
+        active = hold or history["closedByPullRequestsReferences"]["totalCount"] > 0
+        return sources, digest(revisions), active, tuple(answer_context.values())
 
     def read(self):
         parent = self.request(self.issue_path)
@@ -348,7 +356,7 @@ class GitHub:
         ])
         journal = load_journal(self.repository, identifier, self.publisher, records)
         self._verify_cursor(identifier, rows, journal)
-        sources, revision, active = self._requirements(parent, rows, journal, records)
+        sources, revision, active, clarification_answers = self._requirements(parent, rows, journal, records)
         pending = [identifier]
         issues = {}
         while pending:
@@ -380,7 +388,7 @@ class GitHub:
         period = digest([self.repository, identifier, self.todo])
         return Live(Snapshot(
             self.repository, identifier, self.publisher, sources, revision, withdrawn,
-            issues, tuple(records), journal.history, True,
+            issues, tuple(records), journal.history, True, clarification_answers,
         ), todo and parent["state"] == "open", active, period)
 
     def append_comment(self, body):

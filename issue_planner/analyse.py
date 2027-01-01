@@ -21,7 +21,7 @@ def main():
         model = GoModel(os.environ.get("PLANNER_MODEL"), os.environ.get("OPENCODE_GO_API_KEY"), session=session)
         with deadline(15, "bounded checkout tree read did not complete"):
             checkout = Checkout(os.environ["PLANNER_CHECKOUT"])
-        proposal = explore(model, checkout, ticket["sources"])
+        proposal = explore(model, checkout, ticket["sources"], ticket.get("clarification_answers", ()))
         emit("proposal", proposal)
     except ContractError as error:
         print(f"issue-planner analysis: {error}", file=sys.stderr)

@@ -115,6 +115,23 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.planner.stage_and_publish(), result)
         self.assertEqual(self.github.writes, writes)
 
+    def test_clarification_notice_reconciles_lost_response_and_renders_literal_questions(self):
+        begin(self.planner)
+
+        def lose_response(_):
+            if "## Planning needs your input" in self.github.comments[-1].body:
+                raise AmbiguousWrite("lost response")
+
+        self.github.after_write = lose_response
+        draft = {"outcome": "needs_clarification", "questions": ["Allow **sharing**?\n1. Scope?"]}
+        result = self.planner.stage_and_publish(1, draft)
+        self.assertEqual(result.validity, "needs_clarification")
+        self.assertFalse(result.authorised)
+        self.assertIn("\n1. Allow &#42;&#42;sharing&#42;&#42;? 1. Scope?\n", self.github.comments[-1].body)
+        writes = self.github.writes[:]
+        self.assertEqual(self.planner.stage_and_publish(), result)
+        self.assertEqual(self.github.writes, writes)
+
     def test_runner_death_between_each_durable_write(self):
         begin(self.planner)
         publish(self.planner)

@@ -112,9 +112,8 @@ To replace a published plan, detach and retain all former children before
 dispatching `replan` with their immutable node IDs separated by spaces in
 `retained_children`. The authenticated dispatch and complete retained child
 list are recorded on the new generation. Invalidation is irreversible even
-if replacement fails. For a clarification, add an owner answer or amend the
-requirements and dispatch `confirm` while the issue remains in Todo. A repeated
-confirmation on unchanged requirements does not repeat an inference.
+if replacement fails. A repeated confirmation on unchanged requirements does
+not repeat inference.
 
 Native status changes can be automatic or stale. In a
 [live REST/GraphQL probe of #117](https://github.com/r0w4n/central-integration/issues/117#issuecomment-8250312427),
@@ -152,15 +151,35 @@ subscribes to Projects webhooks.
 ### Requirements conventions
 
 An owner amendment is a fresh comment whose first line is `/planner amend`
-followed by the amendment text. Use `/planner answer <generation>` followed
-by the answer text for questions published by that clarification generation.
-Post corrections as new comments. Edited commands and non-owner issue edits
-require reconciliation. The parent title and body are authoritative, followed
-by amendments in creation order, then answers in creation order. Ordinary
-discussion and priority changes do not enter the effective requirements.
+followed by the amendment text. The parent title and body are authoritative,
+followed by amendments in creation order, then answers in creation order.
+Ordinary discussion and priority changes do not enter the effective requirements.
 The owner can post `/planner hold` to pause planning and `/planner release`
 to clear that command hold; post each as a fresh, unedited comment. Neither
 command enters requirements identity or creates a new inference attempt.
+Edited owner commands and non-owner issue edits require reconciliation.
+
+### Answer a clarification
+
+When an unresolved product decision blocks a plan, the App posts a readable
+comment on the parent with numbered questions and the next steps. The
+machine-readable clarification manifest remains a separate record that
+authorises no work.
+
+1. As the configured owner, post a new, unedited comment in the same issue
+   thread. Copy the first line from the clarification comment, for example
+   `/planner answer 1`, then answer the questions by number on subsequent lines.
+   Post corrections in a new comment. You can also amend the requirements
+   instead of answering.
+2. Leave the issue in Todo. In Actions, start the planner caller on the default
+   branch with this issue number and the `confirm` command. Comments alone do
+   not start a run. The new dispatch uses authenticated owner answers and their
+   matching questions as planning context.
+
+On unchanged input, `confirm` also surfaces questions from a previously
+published clarification that has no readable comment, without another model
+call. The comment is identified by the manifest digest and checked by App
+authorship and read-back; it grants no publication or delivery authority.
 
 ## Model execution and bounds
 
@@ -182,6 +201,9 @@ limited by the same cumulative repository-byte bound, never bypasses tracked
 path validation, and a longer focused read still charges newly read bytes.
 The model is instructed to look for relevant filenames, narrow content searches,
 inspect likely code and direct/CLI tests, and leave a call for its final proposal.
+It should proceed with reasonable assumptions recorded in the affected slices'
+constraints and leave routine technical decisions to implementers. It asks only
+questions about unresolved owner product decisions that block a viable plan.
 It cannot run checkout code or shell commands or follow symlinks. The limits for
 calls, tool operations, bytes, input, output, estimated expenditure, idle time
 and elapsed time are defined in [`limits.py`](issue_planner/limits.py) and
