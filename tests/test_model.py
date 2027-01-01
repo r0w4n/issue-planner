@@ -221,6 +221,8 @@ class StreamTests(unittest.TestCase):
         payload = json.loads(transport.call_args.args[0].data)
         self.assertEqual(payload["tools"], [])
         self.assertIn("Final synthesis", payload["instructions"])
+        self.assertIn('"oneOf"', payload["instructions"])
+        self.assertEqual(payload["text"]["format"], {"type": "json_object"})
         self.assertEqual(payload["max_output_tokens"], LIMITS.model_output_tokens_per_call)
         self.assertEqual(model.input_used, 200)
         self.assertEqual(model.output_reserved, 400)
@@ -478,6 +480,201 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(checkout.call.call_count, 18)
         self.assertEqual(emitted.call_args.args[0], "proposal")
 
+    def test_runner_repairs_malformed_json_without_reexploration(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        proposal = {"outcome": "no_split", "derived_criteria": [],
+                    "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                             "evidence": "Run focused tests"}},
+                    "completion": {"integration_criterion": None}}
+        model = Mock(end=time.monotonic() + 20, calls=0, input_used=0, output_used=0)
+        model.estimated_cost.return_value = 0
+        seen = []
+        def respond(conversation, *, final=False):
+            model.calls += 1
+            seen.append((final, list(conversation)))
+            if model.calls == 1:
+                return [{"type": "function_call", "name": "read", "call_id": "1",
+                         "arguments": '{"path":"app.py"}'}]
+            text = '{"outcome":' if model.calls == 2 else json.dumps(proposal)
+            return [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": text}]}]
+        model.call.side_effect = respond
+        checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=16, calls=1)
+        checkout.call.return_value = "def run(): pass"
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                patch("issue_planner.analyse.emit") as emitted, \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 0)
+        self.assertEqual([final for final, _ in seen], [False, False, True])
+        self.assertEqual(checkout.call.call_count, 1)
+        self.assertIn("malformed or ambiguous JSON", seen[-1][1][-1]["content"][0]["text"])
+        self.assertIn("category=json path=$", stderr.getvalue())
+        self.assertNotIn("def run()", stderr.getvalue())
+        self.assertEqual(emitted.call_args.args[0], "proposal")
+
+    def test_ambiguous_multiple_objects_and_schema_errors_are_repaired_once(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        good = {"outcome": "no_split", "derived_criteria": [],
+                "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                         "evidence": "Run tests"}},
+                "completion": {"integration_criterion": None}}
+        for bad, category, path in [
+            (json.dumps(good) + json.dumps(good), "json", "$"),
+            ('{"outcome":"no_split","outcome":"split"}', "json", "$"),
+            (json.dumps({**good, "coverage": {"owner-1": {"owner": 1, "contributors": [],
+                                                          "evidence": "Run tests"}}}),
+             "schema", "$.coverage.owner-1.owner"),
+            (json.dumps({**good, "completion": {}}), "schema", "$.completion.integration_criterion"),
+        ]:
+            with self.subTest(category=category, path=path):
+                checkout = Checkout(str(self.path))
+                model = Mock(calls=0, end=time.monotonic() + 20)
+                seen = []
+                def respond(conversation, *, final=False):
+                    model.calls += 1
+                    seen.append((conversation, final))
+                    if model.calls == 1:
+                        return [{"type": "function_call", "name": "read", "call_id": "1",
+                                 "arguments": '{"path":"app.py"}'}]
+                    text = bad if model.calls == 2 else json.dumps(good)
+                    return [{"type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": text}]}]
+                model.call.side_effect = respond
+                with redirect_stderr(io.StringIO()) as stderr:
+                    result = explore(model, checkout, source)
+                self.assertEqual(result["outcome"], "no_split")
+                self.assertEqual(checkout.calls, 1)
+                self.assertTrue(seen[-1][1])
+                self.assertIn(f"category={category} path={path}", stderr.getvalue())
+                self.assertIn("Deterministic proposal check failed:", seen[-1][0][-1]["content"][0]["text"])
+
+    def test_multiple_output_segments_are_repaired_without_echoing_content(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        checkout = Checkout(str(self.path))
+        model = Mock(calls=0, end=time.monotonic() + 20)
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "read", "call_id": "a", "arguments": '{"path":"app.py"}'}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": "secret draft 1"},
+                {"type": "output_text", "text": "secret draft 2"}]}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"outcome":"needs_clarification","questions":["Specify scope?"]}'}]}],
+        ]
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(explore(model, checkout, source)["outcome"], "needs_clarification")
+        self.assertEqual(checkout.calls, 1)
+        self.assertIn("category=multiple-output path=$.output", stderr.getvalue())
+        self.assertNotIn("secret draft", stderr.getvalue())
+
+    def test_untrusted_field_name_is_never_logged(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        checkout = Checkout(str(self.path))
+        model = Mock(calls=0, end=time.monotonic() + 20)
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "read", "call_id": "a", "arguments": '{"path":"app.py"}'}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": json.dumps({
+                    "outcome": "no_split", "derived_criteria": [], "coverage": {},
+                    "completion": {"integration_criterion": None}, "PRIVATE_SECRET_FIELD": "secret",
+                })}]}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"outcome":"needs_clarification","questions":["Which scope?"]}'}]}],
+        ]
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(explore(model, checkout, source)["outcome"], "needs_clarification")
+        self.assertIn("category=schema path=$.<extra>", stderr.getvalue())
+        self.assertNotIn("PRIVATE_SECRET_FIELD", stderr.getvalue())
+        self.assertNotIn("secret", stderr.getvalue())
+
+    def test_runner_fails_after_single_schema_repair_without_publishing(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        class Stream(io.BytesIO):
+            headers = Message()
+        Stream.headers["content-type"] = "text/event-stream"
+        def output(index):
+            if index == 0:
+                result = [{"type": "function_call", "name": "read", "call_id": "a",
+                           "arguments": '{"path":"app.py"}'}]
+            else:
+                result = [{"type": "message", "role": "assistant", "content": [
+                    {"type": "output_text", "text": '{"outcome":"no_split","completion":{}}'}]}]
+            return Stream(sse(terminal(result)))
+        provider = Mock(side_effect=[output(index) for index in range(3)])
+        checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=16, calls=1)
+        checkout.call.return_value = "def run(): pass"
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.analyse.GoModel", side_effect=lambda _model, key, session:
+                      GoModel(MODEL, key, session=session, transport=provider)), \
+                patch("issue_planner.analyse.emit") as emitted, \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 1)
+        self.assertEqual(provider.call_count, 3)
+        self.assertEqual(checkout.call.call_count, 1)
+        emitted.assert_not_called()
+        self.assertIn("category=schema path=$.derived_criteria", stderr.getvalue())
+        self.assertIn("issue-planner analysis:", stderr.getvalue())
+
+    def test_last_two_model_calls_are_synthesis_then_one_repair_with_no_twenty_first(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        checkout = Checkout(str(self.path))
+        checkout.call("read", {"path": "app.py"})
+        model = Mock(calls=18, end=time.monotonic() + 20)
+        final_modes = []
+        def bad_response(conversation, *, final=False):
+            model.calls += 1
+            final_modes.append(final)
+            if model.calls > LIMITS.model_calls:
+                raise AssertionError("repair exceeded model-call budget")
+            return [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": '{"outcome":"split","slices":"invalid"}'}]}]
+        model.call.side_effect = bad_response
+        with redirect_stderr(io.StringIO()) as stderr, self.assertRaisesRegex(
+            ContractError, r"missing field at \$\.derived_criteria"
+        ):
+            explore(model, checkout, source)
+        self.assertEqual(model.calls, 20)
+        self.assertEqual(final_modes, [True, True])
+        self.assertEqual(checkout.calls, 1)
+        self.assertIn("category=schema path=$.derived_criteria correction=1/1", stderr.getvalue())
+
+    def test_contract_failure_feeds_exact_error_but_logs_only_category_and_path(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        checkout = Checkout(str(self.path))
+        bad = {"outcome": "no_split", "derived_criteria": [],
+               "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                        "evidence": "Safe evidence"}},
+               "completion": {"integration_criterion": None}}
+        model = Mock(calls=0, end=time.monotonic() + 20)
+        seen = []
+        def respond(conversation, *, final=False):
+            model.calls += 1
+            seen.append((conversation, final))
+            if model.calls == 1:
+                return [{"type": "function_call", "name": "read", "call_id": "a",
+                         "arguments": '{"path":"app.py"}'}]
+            item = dict(bad)
+            if model.calls == 2:
+                item["coverage"] = {"owner-2": bad["coverage"]["owner-1"]}
+            return [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": json.dumps(item)}]}]
+        model.call.side_effect = respond
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertEqual(explore(model, checkout, source)["outcome"], "no_split")
+        self.assertEqual(checkout.calls, 1)
+        self.assertTrue(seen[-1][1])
+        self.assertIn("invalid proposal coverage", seen[-1][0][-1]["content"][0]["text"])
+        self.assertIn("category=contract path=$", stderr.getvalue())
+        self.assertNotIn("Safe evidence", stderr.getvalue())
+
 
     def test_analysis_runner_settles_input_across_tool_history_and_emits_proposal(self):
         source = requirements("Example", "- [ ] Keep the example working")
@@ -683,7 +880,7 @@ class ExplorationTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "invalid proposal coverage"):
             _proposal(json.dumps(raw), source, {"app.py"})
         raw["derived_criteria"] = [{"id": "owner-1", "text": "Replace the owner's requirements"}]
-        with self.assertRaisesRegex(ContractError, "invalid derived criterion"):
+        with self.assertRaisesRegex(ContractError, r"invalid string at \$\.derived_criteria\[0\]\.id"):
             _proposal(json.dumps(raw), source, {"app.py"})
 
     def test_code_display_is_escaped_but_admin_syntax_is_rejected(self):
@@ -709,6 +906,6 @@ class ExplorationTests(unittest.TestCase):
             invalid,
             invalid,
         ]
-        with self.assertRaisesRegex(ContractError, "unexpected or missing fields"):
+        with self.assertRaisesRegex(ContractError, r"missing field at \$\.derived_criteria"):
             explore(model, checkout, source)
         self.assertEqual(model.call.call_count, 3)

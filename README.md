@@ -299,6 +299,32 @@ slice, in addition to its existing structure/validation checks. This rejects
 some shallow plans but cannot certify semantic completeness; inspect produced
 content and do not claim acceptance without a passing fresh hosted canary.
 
+The five unchanged-pin Click calibrations on [planner PR #3](https://github.com/r0w4n/issue-planner/pull/3#issuecomment-8278381654)
+passed 0/5 (two malformed/ambiguous JSON outputs, one no-progress hold, one
+invalid tool path, one incomplete provider response). The subsequent isolated
+Rudiment swing epic [confirmation run 53125995891](https://github.com/r0w4n/Rudiment/actions/runs/53125995891)
+failed closed with malformed/ambiguous JSON after 24/24 tool and 19/20 model
+calls: 77/629 paths, 285,000/300,000 bytes, 255,651 reported input and
+6,408 output tokens, $0.031647 reserved. No proposal or sub-issues were
+published. This supports output reliability work, not a numerical cap raise.
+
+The model now receives an explicit [proposal JSON Schema](issue_planner/proposal_schema.py).
+Savant's Responses API supports `text.format=json_object`, used for tool-free
+synthesis and repair. Strict provider `json_schema` is not relied on because
+coverage keys include runtime owner aliases and derived criteria; the
+provider's strict subset does not promise dynamic `patternProperties`. The
+local schema checker reports a deterministic field path and category, and
+the existing contract and independent publisher still validate all references,
+scope and policy. Malformed JSON, multiple output segments, structural or
+contract failures trigger at most the **existing one correction**: include
+the precise local validation error and bounded invalid draft when available,
+reuse already inspected evidence, disable tools, and fail closed if the next
+answer is invalid or no model call remains. Only fixed categories and
+sanitised schema paths are logged, never model text, queries or repository
+content. The same 20 model calls, 24 tools, byte/token/cost/time ceilings,
+no-progress limit and one attempt per unchanged request remain in force.
+Fresh hosted proposal quality remains unverified until a passing run.
+
 ## Manifest v1
 
 The manifest is a single comment on the parent, starting with `<!-- issue-planner:v1:manifest`,
