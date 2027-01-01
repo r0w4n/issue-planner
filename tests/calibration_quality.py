@@ -10,13 +10,15 @@ def assess(proposal):
     require(proposal["outcome"] == "split" and 2 <= len(proposal["slices"]) <= 5,
             "expected independently deliverable formatting slices")
     paths = {path for item in proposal["slices"] for path in item["paths"]}
-    require("src/click/formatting.py" in paths and any(path.startswith("tests/") for path in paths),
-            "expected relevant implementation and test paths")
+    require({"src/click/formatting.py", "tests/unit/test_formatting/test_HelpFormatter.py"} <= paths,
+            "expected formatter implementation and direct unit test paths")
     integration = proposal["completion"]["integration_criterion"]
     require(integration is not None, "missing integration validation")
     owner = proposal["coverage"][integration]["owner"]
     integration_slice = next(item for item in proposal["slices"] if item["key"] == owner)
     require(bool(integration_slice["depends_on"]), "integration slice is missing its prerequisite")
+    require("tests/test_formatting.py" in integration_slice["paths"],
+            "integration slice is missing CLI formatting test path")
     require(all(item["acceptance"] and item["validation"] for item in proposal["slices"]),
             "each slice must include expected verification")
 

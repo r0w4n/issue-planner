@@ -195,20 +195,35 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(transport.call_count, 1)
         self.assertEqual(model.output_reserved, 400)
 
-    def test_sixteen_completed_model_calls_allowed_seventeenth_fails_before_network(self):
+    def test_twenty_completed_model_calls_allowed_twenty_first_fails_before_network(self):
         class CompletedStream(io.BytesIO):
             headers = Message()
 
         CompletedStream.headers["content-type"] = "text/event-stream"
         transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
         model = GoModel(MODEL, "key", session="fixture", transport=transport)
-        for _ in range(16):
+        for _ in range(20):
             self.assertEqual(model.call([]), [])
         with self.assertRaisesRegex(ContractError, "model call budget exhausted"):
             model.call([])
-        self.assertEqual(transport.call_count, 16)
-        self.assertEqual(model.output_used, 6400)
+        self.assertEqual(transport.call_count, 20)
+        self.assertEqual(model.output_used, 8000)
         self.assertLess(model.output_reserved, LIMITS.aggregate_output_tokens)
+
+    def test_reserved_synthesis_request_disables_tools_without_changing_other_budgets(self):
+        class CompletedStream(io.BytesIO):
+            headers = Message()
+
+        CompletedStream.headers["content-type"] = "text/event-stream"
+        transport = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
+        model = GoModel(MODEL, "key", session="fixture", transport=transport)
+        self.assertEqual(model.call([], final=True), [])
+        payload = json.loads(transport.call_args.args[0].data)
+        self.assertEqual(payload["tools"], [])
+        self.assertIn("Final synthesis", payload["instructions"])
+        self.assertEqual(payload["max_output_tokens"], LIMITS.model_output_tokens_per_call)
+        self.assertEqual(model.input_used, 200)
+        self.assertEqual(model.output_reserved, 400)
 
 
 class ExplorationTests(unittest.TestCase):
@@ -377,7 +392,7 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(model.call.call_count, 3)
         self.assertIn("synthesize a proposal", model.call.call_args_list[2].args[0][-1]["output"])
 
-    def test_analysis_runner_rejects_seventeenth_model_call_before_network(self):
+    def test_analysis_runner_rejects_twenty_first_model_call_before_network(self):
         source = requirements("Example", "- [ ] Keep the example working")
         ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
 
@@ -385,24 +400,84 @@ class ExplorationTests(unittest.TestCase):
             headers = Message()
 
         CompletedStream.headers["content-type"] = "text/event-stream"
-        provider = Mock(side_effect=[
-            CompletedStream(sse(terminal([{
-                "type": "function_call", "name": "search", "call_id": str(index),
-                "arguments": json.dumps({"query": f"term{index}", "prefix": ""}),
-            }]))) for index in range(16)
-        ])
+        provider = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
         checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=0)
-        checkout.call.side_effect = lambda *_args: f"distinct result {checkout.call.call_count}"
+        def exhaust(model, _checkout, _source):
+            for _ in range(21):
+                model.call([])
         environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
                        "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
         with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
                 patch("issue_planner.analyse.Checkout", return_value=checkout), \
                 patch("issue_planner.analyse.GoModel", side_effect=lambda _model, key, session:
                       GoModel(MODEL, key, session=session, transport=provider)), \
+                patch("issue_planner.analyse.explore", side_effect=exhaust), \
                 redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
             self.assertEqual(analyse.main(), 1)
         self.assertIn("issue-planner analysis: model call budget exhausted", stderr.getvalue())
-        self.assertEqual(provider.call_count, 16)
+        self.assertEqual(provider.call_count, 20)
+
+    def test_synthesis_reserve_requires_final_proposal_and_preserves_runner_failure(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        model = Mock(end=time.monotonic() + 20, calls=0, input_used=0, output_used=0)
+        model.estimated_cost.return_value = 0
+        def tool_call(conversation, *, final=False):
+            model.calls += 1
+            if model.calls > 20:
+                raise ContractError("missing synthesis reserve")
+            return [{"type": "function_call", "name": "search", "call_id": str(model.calls),
+                     "arguments": json.dumps({"query": f"term{model.calls}", "prefix": ""})}]
+        model.call.side_effect = tool_call
+        checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=1)
+        checkout.call.side_effect = lambda *_args: f"new evidence {checkout.call.call_count}"
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 1)
+        self.assertIn("reserved synthesis", stderr.getvalue())
+        self.assertEqual(model.calls, 19)
+        self.assertEqual(checkout.call.call_count, 18)
+        self.assertTrue(model.call.call_args.kwargs["final"])
+
+    def test_synthesis_reserve_keeps_one_schema_correction_call(self):
+        source = requirements("Example", "- [ ] Keep the example working")
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 1, "sources": source}
+        proposal = {"outcome": "no_split", "derived_criteria": [],
+                    "coverage": {"owner-1": {"owner": "parent", "contributors": [],
+                                             "evidence": "Run focused tests"}},
+                    "completion": {"integration_criterion": None}}
+        model = Mock(end=time.monotonic() + 20, calls=0, input_used=0, output_used=0)
+        model.estimated_cost.return_value = 0
+        final_modes = []
+        def respond(conversation, *, final=False):
+            model.calls += 1
+            final_modes.append(final)
+            if model.calls <= 18:
+                return [{"type": "function_call", "name": "search", "call_id": str(model.calls),
+                         "arguments": json.dumps({"query": f"term{model.calls}", "prefix": ""})}]
+            text = "{}" if model.calls == 19 else json.dumps(proposal)
+            return [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": text}]}]
+        model.call.side_effect = respond
+        checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=1)
+        checkout.call.side_effect = lambda *_args: f"new evidence {checkout.call.call_count}"
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_MODEL": MODEL, "OPENCODE_GO_API_KEY": "fixture", "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.Checkout", return_value=checkout), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                patch("issue_planner.analyse.emit") as emitted, \
+                redirect_stderr(io.StringIO()) as stderr, redirect_stdout(io.StringIO()):
+            status = analyse.main()
+        self.assertEqual(status, 0, stderr.getvalue())
+        self.assertEqual(final_modes, [False] * 18 + [True, True])
+        self.assertEqual(checkout.call.call_count, 18)
+        self.assertEqual(emitted.call_args.args[0], "proposal")
+
 
     def test_analysis_runner_settles_input_across_tool_history_and_emits_proposal(self):
         source = requirements("Example", "- [ ] Keep the example working")
@@ -586,7 +661,7 @@ class ExplorationTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "unexpected"):
             _proposal(json.dumps(bad), source, checkout.paths)
         del bad["labels"]
-        model = Mock()
+        model = Mock(calls=0)
         model.end = time.monotonic() + 20
         model.call.side_effect = [
             [{"type": "function_call", "name": "read", "call_id": "test", "arguments": '{"path":"app.py"}'}],
@@ -624,7 +699,7 @@ class ExplorationTests(unittest.TestCase):
     def test_schema_correction_is_bounded_and_cannot_publish_bad_output(self):
         checkout = Checkout(str(self.path))
         source = requirements("Example", "")
-        model = Mock()
+        model = Mock(calls=0)
         model.end = time.monotonic() + 20
         invalid = [{"type": "message", "role": "assistant", "content": [
             {"type": "output_text", "text": '{"outcome":"split","labels":["unsafe"]}'},

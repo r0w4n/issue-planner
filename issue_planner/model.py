@@ -48,6 +48,11 @@ Never include @ mentions, HTML, bracket syntax, issue-closing syntax, commands
 that affect GitHub administration, labels, priority, or workflow parameters.
 Paths are tracked paths relative to the checkout, such as app.py.
 """
+FINAL_INSTRUCTION = (
+    "\nFinal synthesis: no further tools are available. Use the code and tests "
+    "already inspected to return one complete proposal JSON now. If evidence "
+    "is insufficient, ask a specific clarification rather than invent a plan."
+)
 TOOLS = [
     {
         "type": "function", "name": name, "description": description, "strict": True,
@@ -131,14 +136,15 @@ class GoModel:
         units = (self.input_reserved, self.output_reserved)
         return (sum(amount * price for amount, price in zip(units, PRICE_PER_MILLION)) + 999_999) // 1_000_000
 
-    def call(self, conversation):
+    def call(self, conversation, *, final=False):
         self.calls += 1
         require(self.calls <= LIMITS.model_calls, "model call budget exhausted")
         maximum = min(LIMITS.model_output_tokens_per_call, LIMITS.aggregate_output_tokens - self.output_reserved)
         require(maximum > 0, "aggregate output budget exhausted")
         payload = canonical({
-            "model": MODEL.split("/", 1)[1], "input": conversation, "tools": TOOLS, "store": False,
-            "instructions": INSTRUCTION, "stream": True, "max_output_tokens": maximum,
+            "model": MODEL.split("/", 1)[1], "input": conversation, "tools": [] if final else TOOLS,
+            "store": False, "instructions": INSTRUCTION + (FINAL_INSTRUCTION if final else ""),
+            "stream": True, "max_output_tokens": maximum,
             "reasoning": {"effort": "low"},
         })
         input_bound = len(payload) + LIMITS.provider_framing_units
@@ -284,8 +290,13 @@ def explore(model, checkout, sources):
     corrections = 0
     while True:
         require(time.monotonic() < model.end, "model wall-clock bound reached")
-        output = model.call(conversation)
+        # Reserve one synthesis call and one deterministic schema-correction
+        # call. Continuing tool exploration at this point cannot yield a
+        # proposal within the model-call ceiling.
+        final = model.calls >= LIMITS.model_calls - 2
+        output = model.call(conversation, final=True) if final else model.call(conversation)
         calls = [item for item in output if item.get("type") == "function_call"]
+        require(not (final and calls), "model requested tools during reserved synthesis")
         if not calls:
             texts = [
                 content["text"]

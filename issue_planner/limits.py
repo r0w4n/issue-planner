@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 
 @dataclass(frozen=True)
 class Limits:
-    model_calls: int = 16
+    model_calls: int = 20
     tool_calls: int = 24
     repository_bytes: int = 300_000
     tool_read_bytes: int = 15_000

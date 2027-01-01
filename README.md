@@ -272,6 +272,33 @@ unverifiable calls keep their full reservation. No numerical ceiling, provider
 rate, checkout budget, model/tool-call count, or no-progress rule changes.
 Fresh hosted quality evidence remains required.
 
+The [self-dispatched Click run 53107497311](https://github.com/r0w4n/central-integration/actions/runs/53107497311)
+verified a fresh owner-authored, unlabelled native-Todo fixture, but calibration
+stopped before its seventeenth model request at the former 16-call bound.
+The last completed response still asked for a read: no proposal was observed,
+so completion on one more call is unproven. Its 21 tools included 16 searches
+and five reads, with no repeat or three-stall loop. It inspected 69/234 paths,
+read 189,371/300,000 bytes, reported 162,310 input and 1,272 output tokens,
+and reserved $0.018554 of $0.065. Search is filename-first with up to ten hits
+or bounded excerpts; the first 60 alphabetically sorted paths in the initial
+prompt are not a relevant-file map. Many later searches added no repository
+bytes, but the safe trace omits their queries, so it cannot prove why the
+model kept searching. The fixture requests two staged help-formatting slices,
+direct formatter tests and CLI tests, not whole-repository comprehension.
+
+To ensure a final answer rather than simply raise a browsing allowance, the
+model-call ceiling moves **16 → 20** with a two-call synthesis reserve. At most
+18 calls may use tools; the next call has tools disabled and must return a
+proposal or clarification, with one final call left for the existing single
+schema correction. Further tool requests fail closed. This leaves tool calls
+at 24, repository reads at 300,000 bytes, aggregate input/output, estimated
+cost, wall/inactivity, repeat and no-progress limits unchanged. The hosted
+quality gate now requires both the pinned direct formatter unit-test path and
+the CLI-help test path, with the latter owned by the dependent integration
+slice, in addition to its existing structure/validation checks. This rejects
+some shallow plans but cannot certify semantic completeness; inspect produced
+content and do not claim acceptance without a passing fresh hosted canary.
+
 ## Manifest v1
 
 The manifest is a single comment on the parent, starting with `<!-- issue-planner:v1:manifest`,
