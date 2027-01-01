@@ -786,12 +786,26 @@ class ExplorationTests(unittest.TestCase):
         # A longer focused read of a cached scan prefix still charges new
         # repository bytes and cannot use the cache to escape the byte cap.
         scanned = min(path for path in checkout.inspected if path.startswith("docs"))
+        cached_bytes = len(checkout._prefixes[scanned][0])
         self.assertEqual(len(checkout.call("read", {"path": scanned})),
-                         min(len((self.path / scanned).read_bytes()), LIMITS.tool_read_bytes))
-        self.assertGreater(checkout.bytes_read, first_bytes)
+                          min(len((self.path / scanned).read_bytes()), LIMITS.tool_read_bytes))
+        self.assertEqual(checkout.bytes_read - first_bytes,
+                         min(len((self.path / scanned).read_bytes()), LIMITS.tool_read_bytes)
+                         - cached_bytes)
         self.assertLessEqual(checkout.bytes_read, LIMITS.repository_bytes)
         self.assertIn("filename fragments", INSTRUCTION)
         self.assertIn("final JSON proposal", INSTRUCTION)
+
+    def test_cached_prefix_cannot_extend_past_repository_byte_cap(self):
+        checkout = self._large_checkout()
+        scanned = "docs00.md"
+        prefix = checkout._read(scanned, 4_000)
+        checkout.bytes_read = LIMITS.repository_bytes - 600
+        self.assertEqual(checkout._read(scanned, LIMITS.tool_read_bytes), prefix
+                         + (self.path / scanned).read_bytes()[4_000:4_600])
+        self.assertEqual(checkout.bytes_read, LIMITS.repository_bytes)
+        with self.assertRaisesRegex(ContractError, "repository read byte budget exhausted"):
+            checkout._read(scanned, LIMITS.tool_read_bytes)
 
     def test_analysis_runner_reuses_search_bytes_and_preserves_exit_path(self):
         source = requirements("Example", "- [ ] Keep the example working")

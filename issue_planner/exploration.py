@@ -78,7 +78,9 @@ class Checkout:
                 return prefix[:maximum]
         remaining = LIMITS.repository_bytes - self.bytes_read
         require(remaining > 0, "repository read byte budget exhausted")
-        allowance = min(maximum, remaining)
+        # A cached prefix may be reread to verify it is unchanged, but only
+        # bytes beyond that verified prefix consume the remaining budget.
+        allowance = min(maximum, remaining + (len(cached[0]) if cached else 0))
         flags = os.O_RDONLY | os.O_NOFOLLOW
         descriptor = os.open(self.root, flags | os.O_DIRECTORY)
         try:
@@ -93,7 +95,10 @@ class Checkout:
                 data = file.read(allowance)
         finally:
             os.close(descriptor)
-        self.bytes_read += len(data)
+        already_read = len(cached[0]) if cached and data.startswith(cached[0]) else 0
+        new_bytes = len(data) - already_read
+        require(new_bytes <= remaining, "repository read byte budget exhausted")
+        self.bytes_read += new_bytes
         self.inspected.add(path)
         # Searches often revisit the same first N files with distinct literal
         # queries. Reuse only bytes already fetched from a tracked regular file;

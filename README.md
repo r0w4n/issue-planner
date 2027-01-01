@@ -119,8 +119,9 @@ until transition currency can be proven; matching live status, actor and content
 do not prove it. Assignment, null previous state, reopening and transfer do not
 establish authority. A visible Backlog or closed-not-planned state invalidates
 active readiness. Open PRs surfaced by GitHub's closing-reference connection
-and `/planner hold` are observable holds; external and local work are not
-observable. Existing manual children, a parent
+and `/planner hold` are observable holds; a fresh owner comment with
+`/planner release` clears a command hold, but cannot clear a linked-PR
+hold. External and local work are not observable. Existing manual children, a parent
 that is itself a sub-issue, and cross-repository dependencies require owner
 reconciliation.
 
@@ -150,6 +151,9 @@ Post corrections as new comments. Edited commands and non-owner issue edits
 require reconciliation. The parent title and body are authoritative, followed
 by amendments in creation order, then answers in creation order. Ordinary
 discussion and priority changes do not enter the effective requirements.
+The owner can post `/planner hold` to pause planning and `/planner release`
+to clear that command hold; post each as a fresh, unedited comment. Neither
+command enters requirements identity or creates a new inference attempt.
 
 ## Model execution and bounds
 
@@ -323,7 +327,17 @@ answer is invalid or no model call remains. Only fixed categories and
 sanitised schema paths are logged, never model text, queries or repository
 content. The same 20 model calls, 24 tools, byte/token/cost/time ceilings,
 no-progress limit and one attempt per unchanged request remain in force.
-Fresh hosted proposal quality remains unverified until a passing run.
+The fresh [Rudiment swing confirmation run 53131046499](https://github.com/r0w4n/Rudiment/actions/runs/53131046499)
+on pinned planner `284d9d1` passed after one contract correction and published
+a [generation-1 split manifest](https://github.com/r0w4n/Rudiment/issues/860#issuecomment-8279957578)
+with four unlabelled sub-issues. It inspected 63/629 paths and 245,384/300,000
+repository bytes in 23/24 tools and 19/20 model calls, with 279,029 reported
+input and 6,438 output tokens; $0.034235 was reserved. The proposal covers
+the domain transform, scorer/playhead, metronome and practice UI, but does not
+independently assign or test audible playback offsets at metadata defaults;
+its new exercise variants also omit the structured exercise-authoring profile.
+This verifies hosted publication on a repository-scale fixture, **not** the
+separate pinned Click calibration gate or semantic completeness of the plan.
 
 ## Manifest v1
 
@@ -473,8 +487,9 @@ output tokens, with $0.008923 conservatively reserved. The
 independently validated three authorised, unlabelled children; only the
 unblocked first slice was ready.
 
-Repository-scale calibration remains **unverified**. On the pinned 234-path
-Pallets Click checkout, [run 53028925863](https://github.com/r0w4n/central-integration/actions/runs/53028925863)
+The pinned 234-path Pallets Click calibration remains **unverified**, although
+the separate 629-path Rudiment swing canary above published a plan. On Click,
+[run 53028925863](https://github.com/r0w4n/central-integration/actions/runs/53028925863)
 reached 65 inspected files, 285,000 bytes and six model calls, but stopped at
 the aggregate output reservation despite only 569 reported output tokens.
 The completed-call accounting fix above leaves numeric limits unchanged.
@@ -484,9 +499,10 @@ request after 65 files, 248,213 bytes, 10 tool calls, six model calls,
 47,653 input and 534 output tokens. That run terminated on the first
 identical exploration request; the quality gate was not reached. Subsequent
 code returns cached results with repeat guidance under the same tool-call
-and no-progress bounds, pending a fresh hosted calibration. This
-realistic repository-scale calibration is release-blocking under issue #1:
-the successful small-checkout publication does not replace it.
+and no-progress bounds. The subsequent five unchanged-pin Click runs also
+passed 0/5, as documented above. This Click-specific quality gate remains
+release-blocking under issue #1: successful publication on Rudiment and
+smaller checkouts does not replace it.
 
 ## Development
 

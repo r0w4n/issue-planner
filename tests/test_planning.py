@@ -3,8 +3,10 @@ import os
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 from issue_planner.contract import ContractError
+from issue_planner import planning
 from issue_planner.planning import confirm, publish
 from test_contract import proposal
 from test_runner import ActionsFixture, OWNER
@@ -52,3 +54,16 @@ class HandoffTests(unittest.TestCase):
         self.api.revision = "8" * 64
         self.assertEqual(confirm(self.api, OWNER, 102)["generation"], 3)
         self.assertEqual(self.api.journal().current.readiness["method"], "clarification")
+
+    def test_malformed_publisher_data_reports_to_issue_after_connection(self):
+        self.api.publisher = {"bot_id": 22}
+        self.api.pages = lambda path: []
+        with patch.dict(os.environ, {"PLANNER_TICKET": "ticket", "GITHUB_RUN_ID": "100",
+                                      "PLANNER_ANALYSIS_RESULT": "success"}), \
+                patch.object(planning, "checked_ticket", return_value=self.ticket), \
+                patch.object(planning, "environment_github", return_value=self.api), \
+                patch.object(planning, "publish", side_effect=TypeError("untrusted data")):
+            self.assertEqual(planning.main(), 1)
+        self.assertEqual(self.api.comments[-1].body,
+                         "Issue planner run 100: planning requires reconciliation. "
+                         "See the workflow job log for the failure reason.")

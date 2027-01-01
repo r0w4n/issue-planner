@@ -86,7 +86,7 @@ class ContractTests(unittest.TestCase):
         record = encode_record("manifest", value)
         self.assertEqual(record.count("-->"), 1)
         self.assertEqual(decode_record(record, "manifest"), value)
-        for invalid in ('{"z": 1,"z": 2}', '{"z": NaN}'):
+        for invalid in ('{"z": 1,"z": 2}', '{"z": NaN}', '{"z": 1e400}'):
             with self.assertRaises(ContractError):
                 strict_json(invalid)
         with self.assertRaises(ContractError):
@@ -98,7 +98,8 @@ class ContractTests(unittest.TestCase):
         validate_proposal(proposal(), SOURCES, {"app.py"})
         for key, value in [
             ("labels", ["ai-task"]), ("title", "Ask @someone"), ("title", "<!-- marker -->"),
-            ("title", "Fixes example/repo#10"), ("paths", ["../runner-file"]),
+            ("title", "Fixes example/repo#10"), ("title", "Fixes: #12"),
+            ("outcome", "Closes: #13"), ("paths", ["../runner-file"]),
             ("depends_on", {"second": "Creates an invalid cycle"}),
         ]:
             with self.subTest(key=key, value=value), self.assertRaises(ContractError):

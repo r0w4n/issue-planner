@@ -21,7 +21,7 @@ You are already in the working directory. Create a git worktree on a new branch 
 
 Run the repo test suite after meaningful changes. Every bug fix needs a regression test that fails before and passes after, including runner-level tests: a unit pass that never exercises the workflow exit path is not evidence. Testing levels and canary evidence requirements are defined in issue #1; link canary evidence in the PR.
 
-Run your own code-review function on the diff before pushing. Fix its findings and repeat until clean. This repository does not have a required Savant peer-review check.
+Run your own code-review function on the diff before pushing. Do not merely highlight the issues it finds: fix them, then re-run the review, and repeat until clean. Know your gate: once the PR is open, Savant 1.5 peer-reviews it as a required check against the linked issue. Do not push code that will not pass that review. Automatically watch the peer review, address comments, and rinse-repeat until the issue is closed.
 
 When local review passes and tests are green, push to origin and open one PR against `main` linking the issue, with check results in the PR body. Never push to `main`, never force-push, never bypass hooks or protections.
 

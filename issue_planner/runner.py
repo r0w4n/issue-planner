@@ -8,7 +8,7 @@ import sys
 
 from .contract import ContractError, digest, node_id, require, strict_json
 from .github import CHILD_MARKER, environment_github
-from .planning import confirm, emit, log_verdict
+from .planning import confirm, diagnostic, emit, log_verdict
 from .protocol import Planner
 from .validator import validate
 
@@ -53,7 +53,9 @@ def evidence(event, parent):
     }
 
 
-def dispatch(event_name, event, env, connect=environment_github, write_ticket=emit):
+def dispatch(event_name, event, env, connect=None, write_ticket=None):
+    connect = environment_github if connect is None else connect
+    write_ticket = emit if write_ticket is None else write_ticket
     owner = positive(env.get("PLANNER_OWNER_ID"), "owner user ID")
     todo = positive(env.get("PLANNER_TODO_ID"), "Todo status ID")
     actor = event.get("sender", {}).get("id")
@@ -76,6 +78,21 @@ def dispatch(event_name, event, env, connect=environment_github, write_ticket=em
         raise ContractError("unsupported workflow trigger")
 
     github = connect(number)
+    try:
+        _dispatch_connected(github, command, event, env, owner, todo, actor, write_ticket)
+    except (ContractError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        run = env.get("GITHUB_RUN_ID")
+        safe_run = int(run) if isinstance(run, str) and re.fullmatch(r"[1-9][0-9]{0,19}", run) else None
+        signal.alarm(10)
+        try:
+            diagnostic(github, safe_run, "planning requires reconciliation")
+        finally:
+            signal.alarm(0)
+        raise
+
+
+def _dispatch_connected(github, command, event, env, owner, todo, actor, write_ticket):
+    original = event.get("issue") or {}
     require(env.get("GITHUB_REF") == f"refs/heads/{github.default_branch}", "caller must run on the default branch")
     parent = github.request(github.issue_path)
     if parent.get("pull_request") or parent.get("user", {}).get("id") != owner:
@@ -122,7 +139,7 @@ def dispatch(event_name, event, env, connect=environment_github, write_ticket=em
     run = positive(env.get("GITHUB_RUN_ID"), "run ID")
     decision = None
     if command == "replan":
-        children = event["inputs"].get("retained_children", "").split()
+        children = (event["inputs"].get("retained_children") or "").split()
         require(len(children) <= 8 and len(children) == len(set(children)), "invalid retained child list")
         for child in children:
             node_id(child)
@@ -149,7 +166,7 @@ def main():
         dispatch(os.environ["GITHUB_EVENT_NAME"], strict_json(raw), os.environ)
     except ContractError as error:
         print(f"issue-planner: {error}", file=sys.stderr)
-        print("See the job log for this failure; no issue diagnostic was written.", file=sys.stderr)
+        print("See the job log for this failure.", file=sys.stderr)
         return 1
     except (OSError, KeyError, TypeError, AttributeError, ValueError):
         print("issue-planner: GitHub event, configuration or live API data is missing or malformed", file=sys.stderr)

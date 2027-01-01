@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import re
 import unicodedata
 
@@ -24,7 +25,7 @@ LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+?)\s*$")
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 ADMIN_SYNTAX = re.compile(
     r"[@<>\[\]]|(?:^|\n)\s*(?:/|::)|"
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+"
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?:\s*:\s*|\s+)"
     r"(?:\S+\s*)?#\d+",
     re.IGNORECASE,
 )
@@ -46,9 +47,15 @@ def strict_json(source):
     def reject_constant(_):
         raise ContractError("non-JSON numeric constant")
 
+    def finite_float(value):
+        parsed = float(value)
+        require(math.isfinite(parsed), "non-JSON numeric constant")
+        return parsed
+
     try:
         return json.loads(
-            source, object_pairs_hook=object_from_pairs, parse_constant=reject_constant
+            source, object_pairs_hook=object_from_pairs,
+            parse_constant=reject_constant, parse_float=finite_float,
         )
     except (ValueError, RecursionError) as error:
         raise ContractError("malformed or ambiguous JSON") from error

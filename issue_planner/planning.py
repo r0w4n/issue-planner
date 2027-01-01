@@ -23,7 +23,7 @@ def diagnostic(github, run, kind):
         if not any(item["body"] == body and (item["user"] or {}).get("id") == github.publisher["bot_id"]
                    for item in comments):
             github.append_comment(body)
-    except (ContractError, OSError, ValueError, KeyError, TypeError):
+    except (ContractError, OSError, ValueError, KeyError, TypeError, AttributeError):
         print("issue-planner: unable to write issue diagnostic", file=sys.stderr)
 
 
@@ -138,6 +138,11 @@ def main():
         return 1
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         print("issue-planner publisher: missing or malformed publisher input", file=sys.stderr)
+        if github is not None:
+            signal.alarm(10)
+            diagnostic(github, run, "planning requires reconciliation")
+        else:
+            print("issue-planner: issue diagnostic unavailable without a publisher connection", file=sys.stderr)
         return 1
     finally:
         signal.alarm(0)
