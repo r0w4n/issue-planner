@@ -82,9 +82,9 @@ class Planner:
     """The exclusive port lock must span every entry point for this parent.
 
     A port provides read(), exclusive(), append_comment(), create_child(),
-    find_children(), add_dependency() and diagnostic(). Non-idempotent writes
-    may never retry inside the port. Complete lookup includes closed, detached
-    and edited issues, or raises an error if the result cannot be established.
+    find_children(), find_child_claims(), stage_correction() and add_dependency().
+    Non-idempotent writes may never retry inside the port. Complete lookup includes
+    closed, detached and edited issues, or raises if the result cannot be established.
     """
 
     def __init__(self, port):
@@ -101,6 +101,10 @@ class Planner:
         return replace(live, snapshot=view), journal, records
 
     def _append(self, journal, generation, action, data):
+        _, observed, _ = self._record(journal, generation, action, data)
+        return observed
+
+    def _record(self, journal, generation, action, data):
         wanted = journal.event(generation, action, data)
         body = journal.body(generation, action, data)
         trial = deepcopy(journal)
@@ -110,10 +114,15 @@ class Planner:
         except AmbiguousWrite:
             # An empty read does not authorise moving past a write-ahead record.
             pass
-        _, observed, _ = self._read()
+        live, observed, records = self._read()
         require(observed.records == [*journal.records, digest(wanted)],
                 "journal write could not be confirmed in GitHub")
-        return observed
+        return live, observed, records
+
+    def _record_intent(self, journal, generation, action, data):
+        live, observed, records = self._record(journal, generation, action, data)
+        self._guard_publication(live, observed)
+        return observed, live.snapshot, records
 
     def _start_guard(self, live):
         view = live.snapshot
@@ -224,7 +233,7 @@ class Planner:
                         and all(new_decision != item.readiness["decision"] for item in journal.attempts),
                         "expenditure already reserved for unchanged requirements")
 
-    def stage_and_publish(self, generation=None, proposal=None, paths=()):
+    def stage_and_publish(self, generation=None, proposal=None, paths=(), *, recover=False):
         """Resume a generation or stage one exact proposal from its reserved attempt."""
         with self.port.exclusive():
             live, journal, records = self._read()
@@ -255,17 +264,25 @@ class Planner:
             elif proposal is not None:
                 require(digest(proposal) == attempt.generation.proposal, "proposal differs from staged proposal")
             validate_proposal(attempt.stage["proposal"], attempt.source, set(attempt.stage["paths"]))
+            if recover and attempt.manifest is None and attempt.corrected_proposal is None:
+                correction = self.port.stage_correction(number)
+                if correction is not None:
+                    self._verify_live(journal)
+                    journal = self._append(journal, number, "stage_correction", correction)
             return self._publish(journal)
 
     def _verify_live(self, journal):
         live, observed, records = self._read()
         require(observed.records == journal.records, "authoritative journal changed or read is stale")
+        self._guard_publication(live, observed)
+        return live.snapshot, records
+
+    def _guard_publication(self, live, observed):
         reason = self._invalidation(live, observed.current)
         if reason:
             self._invalidate(observed, reason)
             raise ContractError(f"generation invalidated: {reason}")
         self._start_guard(live)
-        return live.snapshot, records
 
     def _publish(self, journal):
         attempt = journal.current
@@ -273,25 +290,29 @@ class Planner:
         if attempt.manifest is not None:
             # No response is needed for a write to be possibly committed.
             return self._reconcile_manifest(journal)
-        proposal = attempt.stage["proposal"]
-        for item in proposal.get("slices", ()):
-            journal = self._create_or_recover(journal, item)
-        for item in proposal.get("slices", ()):
-            current = journal.current
-            blockers = (
-                [current.children[key] for key in item["depends_on"]]
-                if item["depends_on"] else current.parent_blockers
-            )
-            for blocker in sorted(blockers):
-                journal = self._establish_edge(journal, current.children[item["key"]], blocker)
+        staged_slices = attempt.stage["proposal"].get("slices", ())
+        known = [item for item in staged_slices if attempt.children.get(item["key"])]
+        if known:
+            view, _ = self._verify_live(journal)
+            self._verify_child_claims(view, attempt, known)
+            for (issue, blocker), received in attempt.edges.items():
+                if received:
+                    require(blocker in view.issues[issue].blocked_by, "recorded native dependency is missing")
+        for item in staged_slices:
+            if not journal.current.children.get(item["key"]):
+                journal = self._create_or_recover(journal, item)
+        for item in journal.current.publication_proposal.get("slices", ()):
+            issue = journal.current.children[item["key"]]
+            for blocker in sorted(journal.current.blockers(item)):
+                if not journal.current.edges.get((issue, blocker)):
+                    journal = self._establish_edge(journal, issue, blocker)
         view, _ = self._verify_live(journal)
         manifest = self._make_manifest(view, journal.current)
         if manifest["outcome"] == "needs_clarification":
             _clarification_notice(manifest)
         body = encode_record("manifest", manifest)
-        journal = self._append(journal, number, "manifest_intent", {"manifest": manifest})
-        # The journal write itself is a race window; re-read all prerequisites again.
-        view, records = self._verify_live(journal)
+        # Revalidate using the fresh snapshot that confirms the durable intent.
+        journal, view, records = self._record_intent(journal, number, "manifest_intent", {"manifest": manifest})
         require(number not in records, "manifest appeared before publication")
         require(self._make_manifest(view, journal.current) == manifest, "live plan changed before publication")
         try:
@@ -300,8 +321,8 @@ class Planner:
             pass
         return self._reconcile_manifest(journal)
 
-    def _matching_child(self, view, identity, contract, *, wait=False):
-        matches = self.port.find_children(identity, wait=wait)
+    @staticmethod
+    def _matching_child(view, matches, contract):
         require(len(matches) <= 1, "multiple issues claim the deterministic child identity")
         if not matches:
             return None
@@ -312,28 +333,32 @@ class Planner:
                 "staged child was edited, moved, closed or is untrusted")
         return child.id
 
+    def _verify_child_claims(self, view, attempt, slices):
+        contracts = {item["key"]: child_contract(view, attempt.generation.number, item) for item in slices}
+        claims = self.port.find_child_claims([identity for identity, _ in contracts.values()])
+        require(all(attempt.children[key] == self._matching_child(view, claims[identity], contract)
+                    for key, (identity, contract) in contracts.items()),
+                "live staged child does not match its proposed contract")
+        return contracts
+
     def _create_or_recover(self, journal, item):
         view, _ = self._verify_live(journal)
         attempt = journal.current
         number = attempt.generation.number
         key = item["key"]
         identity, contract = child_contract(view, number, item)
-        child_id = self._matching_child(view, identity, contract, wait=key in attempt.children)
+        children = self.port.find_children(identity, wait=key in attempt.children)
+        child_id = self._matching_child(view, children, contract)
         if key not in attempt.children:
             require(child_id is None, "unrecorded staged child requires owner reconciliation")
-            journal = self._append(journal, number, "child_intent", {"key": key})
-            view, _ = self._verify_live(journal)
+            journal, view, _ = self._record_intent(journal, number, "child_intent", {"key": key})
             self._check_membership(view, journal.current)
             try:
                 self.port.create_child(contract["title"], contract["body"])
             except AmbiguousWrite:
                 pass
-            child_id = self._matching_child(view, identity, contract, wait=True)
+            child_id = self._matching_child(view, self.port.find_children(identity, wait=True), contract)
         require(child_id is not None, f"child create outcome uncertain for slice {key}; no recreation")
-        known = journal.current.children[key]
-        if known is not None:
-            require(known == child_id, "staged child identity points to a different issue")
-            return journal
         return self._append(journal, number, "child_found", {"key": key, "issue": child_id})
 
     @staticmethod
@@ -355,8 +380,7 @@ class Planner:
             # Verify adding the edge cannot introduce a cycle via existing issues.
             updated = replace(view.issues[issue], blocked_by=(*view.issues[issue].blocked_by, blocker))
             _relationship_graph(replace(view, issues={**view.issues, issue: updated}), [issue])
-            journal = self._append(journal, number, "edge_intent", data)
-            view, _ = self._verify_live(journal)
+            journal, view, _ = self._record_intent(journal, number, "edge_intent", data)
             updated = replace(view.issues[issue], blocked_by=(*view.issues[issue].blocked_by, blocker))
             _relationship_graph(replace(view, issues={**view.issues, issue: updated}), [issue])
             try:
@@ -372,7 +396,7 @@ class Planner:
 
     def _make_manifest(self, view, attempt):
         self._check_membership(view, attempt)
-        proposal = attempt.stage["proposal"]
+        proposal = attempt.publication_proposal
         outcome = proposal["outcome"]
         manifest = {
             "version": 1, "repository": view.repository, "parent": view.parent,
@@ -389,16 +413,15 @@ class Planner:
             manifest["original"] = issue_contract(parent.title, parent.body)
             manifest["original_digest"] = digest(manifest["original"])
         if outcome == "split":
+            contracts = self._verify_child_claims(view, attempt, attempt.stage["proposal"]["slices"])
             children = []
             for item in proposal["slices"]:
-                identity, contract = child_contract(view, attempt.generation.number, item)
+                identity, contract = contracts[item["key"]]
                 child = view.issues[attempt.children[item["key"]]]
-                require(child.id == self._matching_child(view, identity, contract)
-                        and issue_contract(child.title, child.body) == contract
+                require(issue_contract(child.title, child.body) == contract
                         and child.state == "open" and not child.children and child.parent == view.parent,
                         "live staged child does not match its proposed contract")
-                blockers = (sorted(attempt.children[key] for key in item["depends_on"])
-                            if item["depends_on"] else list(attempt.parent_blockers))
+                blockers = sorted(attempt.blockers(item))
                 require(set(child.blocked_by) == set(blockers), "child dependency graph mismatch")
                 children.append({"key": item["key"], "issue": child.id, "identity": identity,
                                  "content": digest(contract), "blocked_by": blockers})

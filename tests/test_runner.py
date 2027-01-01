@@ -9,7 +9,7 @@ import unittest
 from dataclasses import replace
 from unittest.mock import patch
 
-from issue_planner.contract import ContractError
+from issue_planner.contract import ContractError, digest
 from issue_planner import planning, runner
 from issue_planner.github import GitHub
 from issue_planner.runner import dispatch
@@ -40,6 +40,9 @@ class ActionsFixture(GitHubFixture):
 
     def default_sha(self):
         return "a" * 40
+
+    def stage_correction(self, generation):
+        return None
 
 
 class ClarificationFixture(ActionsFixture):
@@ -142,6 +145,63 @@ class RunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ContractError, "expenditure will not be repeated"):
             self.dispatch("workflow_dispatch", confirmation(), {**ENV, "GITHUB_RUN_ID": "722"})
         self.assertEqual(self.github.writes, ["attempt", "reserve"])
+
+    def test_owner_recover_corrects_staged_edges_and_validation_without_recreating(self):
+        staged = proposal()
+        staged["slices"][1]["depends_on"] = {}
+        staged["coverage"] = {
+            key: {**value, "contributors": []} for key, value in staged["coverage"].items()
+        }
+        self.github.issues["P"] = replace(self.github.issues["P"], blocked_by=())
+        self.github.tracked_paths = lambda _: {"app.py"}
+        self.dispatch("workflow_dispatch", confirmation())
+
+        def interrupt(name):
+            if name == "child_found" and self.github.writes.count("child_found") == 2:
+                raise ContractError("simulated publisher timeout")
+
+        self.github.after_write = interrupt
+        with self.assertRaisesRegex(ContractError, "simulated publisher timeout"):
+            planning.publish(self.github, self.tickets[-1][1], json.dumps(staged), run=721)
+        self.github.after_write = lambda _: None
+        old_children = dict(self.github.journal().current.children)
+        old_bodies = {key: self.github.issues[key].body for key in old_children.values()}
+        self.github.stage_correction = lambda generation: {
+            "comment": "owner-repair", "proposal": digest(staged),
+            "dependencies": {"second": {"first": "Validated practice must finish first"}},
+            "validation": {"first": {
+                "criterion": "Validate the initial capability through real practice.",
+                "evidence": "Record hands-on practice results before completing this slice.",
+            }},
+        }
+        recovery = confirmation()
+        recovery["inputs"]["command"] = "recover"
+        def interrupt_correction(name):
+            if name == "stage_correction":
+                raise ContractError("timeout after correction")
+
+        self.github.after_write = interrupt_correction
+        with self.assertRaisesRegex(ContractError, "timeout after correction"):
+            self.dispatch("workflow_dispatch", recovery, {**ENV, "GITHUB_RUN_ID": "722"})
+        self.assertFalse(self.github.verdict().authorised)
+
+        self.github.after_write = lambda _: None
+        self.github.stage_correction = lambda _: None
+        result = self.dispatch("workflow_dispatch", recovery, {**ENV, "GITHUB_RUN_ID": "723"})
+        self.assertIn('"validity": "valid"', result)
+        current = self.github.journal().current
+        self.assertEqual(current.children, old_children)
+        self.assertEqual(self.github.issues[old_children["second"]].blocked_by, (old_children["first"],))
+        self.assertEqual({key: self.github.issues[key].body for key in old_children.values()}, old_bodies)
+        criterion = next(item for item in current.manifest["criteria"] if "real practice" in item["text"])
+        self.assertEqual(current.manifest["coverage"][criterion["id"]]["owner"], "first")
+        self.assertEqual(self.github.writes.count("reserve"), 1)
+        self.assertEqual(self.github.writes.count("create_child"), 2)
+        self.assertEqual(self.github.writes.count("stage_correction"), 1)
+        self.assertEqual(self.github.writes.count("manifest"), 1)
+        writes = self.github.writes[:]
+        self.dispatch("workflow_dispatch", recovery, {**ENV, "GITHUB_RUN_ID": "724"})
+        self.assertEqual(self.github.writes, writes)
 
     def test_clarification_comment_and_owner_answer_round_trip(self):
         self.github = ClarificationFixture()

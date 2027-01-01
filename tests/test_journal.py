@@ -49,6 +49,30 @@ class JournalTests(unittest.TestCase):
         append(self.journal, "stage", stage)
         self.assertEqual(self.journal.current.stage, stage)
 
+    def test_stage_correction_rejects_wrong_proposal_cycles_and_manifest_intent(self):
+        append(self.journal, "reserve", {})
+        stage = {"proposal": proposal(), "paths": ["app.py"]}
+        append(self.journal, "stage_intent", {"digest": digest(stage)})
+        append(self.journal, "stage", stage)
+        for key, issue in (("first", "C1"), ("second", "C2")):
+            append(self.journal, "child_intent", {"key": key})
+            append(self.journal, "child_found", {"key": key, "issue": issue})
+        correction = {
+            "comment": "owner-command", "proposal": digest(stage["proposal"]),
+            "dependencies": {}, "validation": {"first": {"criterion": "Verify manually", "evidence": "Record results"}},
+        }
+        with self.assertRaisesRegex(ContractError, "does not match"):
+            append(self.journal, "stage_correction", {**correction, "proposal": "b" * 64})
+        with self.assertRaisesRegex(ContractError, "dependency cycle"):
+            append(self.journal, "stage_correction", {
+                **correction, "dependencies": {"first": {"second": "A circular dependency"}},
+            })
+        append(self.journal, "manifest_intent", {"manifest": {"outcome": "split"}})
+        with self.assertRaisesRegex(ContractError, "requires an unpublished"):
+            append(self.journal, "stage_correction", correction)
+        self.assertEqual(self.journal.current.stage, stage)
+        self.assertIsNone(self.journal.current.corrected_proposal)
+
     def test_generation_is_monotonic_and_invalidation_cannot_be_undone(self):
         with self.assertRaisesRegex(ContractError, "overlapping"):
             append(self.journal, "attempt", attempt_data(), number=2)

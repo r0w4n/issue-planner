@@ -91,6 +91,28 @@ class RecoveryReadTests(unittest.TestCase):
         self.assertEqual(api._scan_children.call_count, 3)
         self.assertEqual([call.args[0] for call in wait.call_args_list], [1, 2])
 
+    def test_batch_child_claims_check_live_and_edited_markers_in_one_scan(self):
+        api = GitHub.__new__(GitHub)
+        api.repo_path = "/repos/me/repo"
+        api.number = 1
+        api.publisher = PUBLISHER
+        rows = [{"node_id": node, "body": body, "user": {"id": PUBLISHER["bot_id"]}}
+                for node, body in (("first", "<!-- issue-planner:v1:child:one -->"),
+                                   ("second", "<!-- issue-planner:v1:child:two -->"),
+                                   ("detached", "edited body"))]
+        api.pages = Mock(side_effect=[rows, rows[:2]])
+        api.graphql = Mock(side_effect=lambda _, variables: {"node": {"userContentEdits": {
+            "totalCount": int(variables["id"] == "detached"),
+            "nodes": [{"deletedAt": None, "diff": "<!-- issue-planner:v1:child:one -->"}]
+                     if variables["id"] == "detached" else [],
+            "pageInfo": {"hasNextPage": False},
+        }}})
+        api._issue_node = lambda identifier: identifier
+        api._as_issue = lambda identifier, _: identifier
+        self.assertEqual(api.find_child_claims(["one", "two"]), {"one": ["first", "detached"], "two": ["second"]})
+        self.assertEqual(api.pages.call_count, 2)
+        self.assertEqual(api.graphql.call_count, 3)
+
     def test_batch_still_detects_same_second_edits_and_unreadable_comments(self):
         api = GitHub.__new__(GitHub)
         api.publisher = PUBLISHER
@@ -110,3 +132,27 @@ class RecoveryReadTests(unittest.TestCase):
         api.graphql.return_value = {"nodes": [*nodes[:2], None]}
         with self.assertRaisesRegex(ContractError, "edit history is unreadable"):
             api._read_comment_authorities(rows)
+
+
+class StageCorrectionTests(unittest.TestCase):
+    def test_owner_and_unedited_command_required_for_exact_generation(self):
+        api = GitHub.__new__(GitHub)
+        api.repo_path = "/repos/me/repo"
+        api.number = 1
+        api.owner = 42
+        command = {
+            "node_id": "owner-command", "user": {"id": api.owner},
+            "body": '/planner repair-stage 2\n{"proposal":"staged","dependencies":{},"validation":{}}',
+            "created_at": "same-second", "updated_at": "same-second",
+        }
+        spoof = {**command, "user": {"id": 99}}
+        api.pages = Mock(return_value=[spoof, command])
+        api.graphql = Mock(return_value={"node": {
+            "lastEditedAt": None, "userContentEdits": {"totalCount": 0},
+        }})
+        self.assertIsNone(api.stage_correction(1))
+        api.graphql.assert_not_called()
+        self.assertEqual(api.stage_correction(2)["comment"], "owner-command")
+        api.graphql.return_value["node"]["userContentEdits"]["totalCount"] = 1
+        with self.assertRaisesRegex(ContractError, "edited owner command"):
+            api.stage_correction(2)

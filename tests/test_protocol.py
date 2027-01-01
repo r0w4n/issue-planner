@@ -78,6 +78,9 @@ class GitHubFixture:
             return []
         return [issue for issue in self.issues.values() if issue.body.endswith(f":{identity} -->")]
 
+    def find_child_claims(self, identities):
+        return {identity: self.find_children(identity) for identity in identities}
+
     def add_dependency(self, issue, blocker):
         child = self.issues[issue]
         self.issues[issue] = replace(child, blocked_by=(*child.blocked_by, blocker))

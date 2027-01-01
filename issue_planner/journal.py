@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 
 from .contract import (
-    HEX, KEY, SHA, ContractError, decode_record, digest, encode_record, fields,
-    integer, node_id, require, token,
+    HEX, KEY, SHA, ContractError, criterion_id, decode_record, digest, encode_record, fields,
+    integer, node_id, require, text, token, validate_proposal,
 )
 from .validator import Generation
 
@@ -29,6 +30,14 @@ class Attempt:
     edges: dict = field(default_factory=dict)
     manifest: dict | None = None
     invalidation_comment: str | None = None
+    corrected_proposal: dict | None = None
+
+    @property
+    def publication_proposal(self):
+        return self.corrected_proposal if self.corrected_proposal is not None else self.stage["proposal"]
+
+    def blockers(self, item):
+        return tuple(self.children[key] for key in item["depends_on"]) if item["depends_on"] else self.parent_blockers
 
 
 @dataclass
@@ -124,6 +133,9 @@ def _transition(attempt, action, data):
                 "staging record missing integrity evidence")
         attempt.stage = data
         attempt.generation = replace(generation, proposal=digest(data["proposal"]))
+    elif action == "stage_correction":
+        attempt.corrected_proposal = _correct_stage(attempt, data)
+        attempt.generation = replace(generation, proposal=digest(attempt.corrected_proposal))
     elif action in ("child_intent", "child_found"):
         _child_transition(attempt, action, data)
     elif action in ("edge_intent", "edge_found"):
@@ -155,6 +167,39 @@ def _transition(attempt, action, data):
         attempt.generation = replace(generation, invalidated=True)
     else:
         raise ContractError("unknown planning journal event")
+
+
+def _correct_stage(attempt, data):
+    fields(data, "comment", "proposal", "dependencies", "validation")
+    node_id(data["comment"])
+    require(attempt.stage is not None and attempt.manifest is None and attempt.corrected_proposal is None,
+            "correction requires an unpublished, uncorrected stage")
+    proposal = deepcopy(attempt.stage["proposal"])
+    require(proposal["outcome"] == "split" and data["proposal"] == digest(proposal),
+            "correction does not match the staged split")
+    slices = {item["key"]: item for item in proposal["slices"]}
+    require(attempt.children.keys() == slices.keys() and all(attempt.children.values()),
+            "correction requires every staged child receipt")
+    dependencies, validation = data["dependencies"], data["validation"]
+    require(type(dependencies) is dict and type(validation) is dict and (dependencies or validation)
+            and (dependencies.keys() | validation.keys()) <= slices.keys(), "invalid staged correction")
+    for key, additions in dependencies.items():
+        existing = slices[key]["depends_on"]
+        require(type(additions) is dict and additions and not existing.keys() & additions.keys(),
+                "correction can only add dependencies")
+        existing.update(additions)
+    for key, entry in validation.items():
+        fields(entry, "criterion", "evidence")
+        text(entry["criterion"], generated=True)
+        identifier = criterion_id("derived", entry["criterion"])
+        require(all(item["text"] != entry["criterion"] for item in proposal["criteria"]),
+                "correction can only add new validation criteria")
+        proposal["criteria"].append({"id": identifier, "text": entry["criterion"]})
+        proposal["coverage"][identifier] = {"owner": key, "contributors": [], "evidence": entry["evidence"]}
+    validate_proposal(proposal, attempt.source, set(attempt.stage["paths"]))
+    wanted = {(attempt.children[key], blocker) for key, item in slices.items() for blocker in attempt.blockers(item)}
+    require(attempt.edges.keys() <= wanted, "correction would remove a recorded dependency")
+    return proposal
 
 
 def _child_transition(attempt, action, data):
