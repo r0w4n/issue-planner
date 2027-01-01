@@ -144,6 +144,58 @@ class RunnerTests(unittest.TestCase):
             self.assertIn("Ignored", self.dispatch("workflow_dispatch", confirmation(123)))
         report.assert_not_called()
 
+    def test_nondefault_dispatch_never_comments_on_unvalidated_target(self):
+        targets = (
+            {"node_id": "P", "user": {"id": 123}},
+            {"node_id": "P", "user": {"id": OWNER}, "pull_request": {"url": "example"}},
+            {"node_id": "P", "user": {"id": OWNER}, "pull_request": {}},
+            {"node_id": "P", "user": {"id": OWNER},
+             "body": "<!-- issue-planner:v1:child:" + "a" * 64 + " -->"},
+        )
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_REF": "refs/heads/topic"}
+            for target in targets:
+                with self.subTest(target=target):
+                    self.github = ActionsFixture()
+                    self.github.publisher = {"bot_id": 22}
+                    self.github.pages = lambda path: []
+                    self.github.request = lambda path: target
+                    with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                                   return_value=self.github):
+                        with contextlib.redirect_stdout(io.StringIO()) as output:
+                            self.assertEqual(runner.main(), 0)
+                    self.assertIn("Ignored", output.getvalue())
+                    self.assertFalse(self.github.comments)
+                    self.assertFalse(self.github.writes)
+
+    def test_unreadable_live_target_fails_without_issue_diagnostic(self):
+        self.github.request = lambda path: (_ for _ in ()).throw(OSError("unavailable"))
+        with tempfile.NamedTemporaryFile(mode="w") as stream:
+            json.dump(confirmation(), stream)
+            stream.flush()
+            env = {**os.environ, **ENV, "GITHUB_EVENT_PATH": stream.name,
+                   "GITHUB_EVENT_NAME": "workflow_dispatch"}
+            with patch.dict(os.environ, env), patch.object(runner, "environment_github",
+                                                           return_value=self.github), \
+                    patch.object(runner, "diagnostic") as report, \
+                    contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(runner.main(), 1)
+        report.assert_not_called()
+        self.assertIn("issue diagnostic unavailable before live target validation", stderr.getvalue())
+
+    def test_mismatched_event_identity_never_diagnoses_different_issue(self):
+        event = status_event()
+        event["issue"]["node_id"] = "OTHER"
+        with patch.object(runner, "diagnostic") as report, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            with self.assertRaisesRegex(ContractError, "issue identity differs"):
+                self.dispatch("issues", event)
+        report.assert_not_called()
+        self.assertIn("issue diagnostic unavailable before live target validation", stderr.getvalue())
+
     def test_diagnostic_write_failure_does_not_hide_original_runner_error(self):
         self.github.pages = lambda path: (_ for _ in ()).throw(OSError("unavailable"))
         with tempfile.NamedTemporaryFile(mode="w") as stream:

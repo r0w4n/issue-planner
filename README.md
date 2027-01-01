@@ -100,6 +100,13 @@ invalidation. `recover` explicitly confirms the current Todo staging attempt
 and resumes its exact durable proposal. Manual dispatch in the production
 caller on a non-default branch is rejected. Reconciliation is owner-dispatched;
 there is no scheduled sweep.
+The runner attempts a sanitised issue diagnostic for operational failures only
+after it has fetched and validated a live owner-authored parent (and checked
+the event identity for issue events). Invalid targets
+(including pull requests, non-owner issues and generated children) are ignored
+without comments even on a non-default branch. If the live target cannot be
+validated, the job fails and logs that an issue diagnostic was unavailable;
+it never posts to an unvalidated issue.
 
 To replace a published plan, detach and retain all former children before
 dispatching `replan` with their immutable node IDs separated by spaces in

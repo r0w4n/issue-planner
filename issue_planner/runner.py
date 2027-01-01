@@ -78,8 +78,25 @@ def dispatch(event_name, event, env, connect=None, write_ticket=None):
         raise ContractError("unsupported workflow trigger")
 
     github = connect(number)
+    # A connection only authenticates the App; it does not establish that the
+    # requested issue is an owner-authored planning parent. Never write a
+    # diagnostic to an unvalidated PR, non-owner issue, or generated child.
     try:
-        _dispatch_connected(github, command, event, env, owner, todo, actor, write_ticket)
+        parent = github.request(github.issue_path)
+        if "pull_request" in parent or (parent.get("user") or {}).get("id") != owner:
+            print("Ignored: live issue is not owner-authored")
+            return
+        if CHILD_MARKER.search(parent.get("body") or ""):
+            print("Ignored: generated child")
+            return
+        if command == "observe":
+            require((event.get("issue") or {}).get("node_id") == parent.get("node_id"),
+                    "issue identity differs from event")
+    except (ContractError, OSError, ValueError, KeyError, TypeError, AttributeError):
+        print("issue-planner: issue diagnostic unavailable before live target validation", file=sys.stderr)
+        raise
+    try:
+        _dispatch_connected(github, parent, command, event, env, owner, todo, actor, write_ticket)
     except (ContractError, OSError, ValueError, KeyError, TypeError, AttributeError):
         run = env.get("GITHUB_RUN_ID")
         safe_run = int(run) if isinstance(run, str) and re.fullmatch(r"[1-9][0-9]{0,19}", run) else None
@@ -91,21 +108,12 @@ def dispatch(event_name, event, env, connect=None, write_ticket=None):
         raise
 
 
-def _dispatch_connected(github, command, event, env, owner, todo, actor, write_ticket):
-    original = event.get("issue") or {}
+def _dispatch_connected(github, parent, command, event, env, owner, todo, actor, write_ticket):
     require(env.get("GITHUB_REF") == f"refs/heads/{github.default_branch}", "caller must run on the default branch")
-    parent = github.request(github.issue_path)
-    if parent.get("pull_request") or parent.get("user", {}).get("id") != owner:
-        print("Ignored: live issue is not owner-authored")
-        return
-    if CHILD_MARKER.search(parent.get("body") or ""):
-        print("Ignored: generated child")
-        return
     planner = Planner(github)
     if command == "observe":
         facts = evidence(event, parent)
         print("Native status evidence: " + json.dumps(facts, sort_keys=True))
-        require(original.get("node_id") == parent.get("node_id"), "issue identity differs from event")
         if parent.get("status") is None or parent["status"]["category"] == "backlog" or parent.get("state_reason") in (
             "not_planned", "duplicate",
         ):
