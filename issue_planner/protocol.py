@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from html import unescape
 
 from .contract import (
-    MARKER, ContractError, digest, encode_record, issue_contract,
+    MARKER, MAX_COMMENT_BYTES, ContractError, digest, encode_record, issue_contract,
     require, slice_identity, validate_manifest, validate_proposal,
 )
 from .journal import load_journal
@@ -38,6 +40,42 @@ def child_contract(view, generation, item):
         lines.append("## Dependencies")
         lines.extend(f"- {key}: {reason}" for key, reason in sorted(item["depends_on"].items()))
     return identity, issue_contract(item["title"], "\n".join(lines) + f"\n\n{MARKER}child:{identity} -->")
+
+
+def _clarification_notice(manifest):
+    def display(question):
+        # Keep a model-authored question within one list item, as literal text.
+        plain = " ".join("".join(char if char.isprintable() else " " for char in unescape(question)).split())
+        return re.sub(r"[\\`*_~!#@\[\]<>|&:/]", lambda match: f"&#{ord(match[0])};", plain)
+
+    questions = "\n".join(f"{index}. {display(question)}"
+                          for index, question in enumerate(manifest["questions"], 1))
+    body = (
+        f"{MARKER}clarification:{digest(manifest)} -->\n"
+        "## Planning needs your input\n\n"
+        f"Generation {manifest['generation']} is blocked on the decisions below. "
+        "No work is authorised by this proposal.\n\n"
+        f"{questions}\n\n"
+        "**Issue owner:** Post a new comment in this issue thread. On the first line, enter "
+        f"`/planner answer {manifest['generation']}`. Below it, answer each question by number. "
+        "Post corrections in a new comment rather than editing an answer.\n\n"
+        "Keep the issue in **Todo**, then start a fresh run of this repository’s planner caller "
+        "from **Actions → Run workflow** on the default branch, with this issue number and "
+        "command `confirm`. Posting the answer does not start a run."
+    )
+    require(len(body.encode()) <= MAX_COMMENT_BYTES, "clarification comment exceeds size limit")
+    return body
+
+
+def _has_clarification_notice(view, body):
+    marker = body.partition("\n")[0]
+    notices = [comment for comment in view.comments
+               if comment.body.partition("\n")[0] == marker
+               and comment.author_id == view.publisher["bot_id"]
+               and comment.app_id == view.publisher["app_id"]]
+    require(len(notices) <= 1 and all(notice.body == body and not notice.edited for notice in notices),
+            "clarification comment is duplicated or edited")
+    return bool(notices)
 
 
 class Planner:
@@ -248,6 +286,8 @@ class Planner:
                 journal = self._establish_edge(journal, current.children[item["key"]], blocker)
         view, _ = self._verify_live(journal)
         manifest = self._make_manifest(view, journal.current)
+        if manifest["outcome"] == "needs_clarification":
+            _clarification_notice(manifest)
         body = encode_record("manifest", manifest)
         journal = self._append(journal, number, "manifest_intent", {"manifest": manifest})
         # The journal write itself is a race window; re-read all prerequisites again.
@@ -383,5 +423,20 @@ class Planner:
         require(result.validity in ("valid", "needs_clarification"), result.reason)
         attempt = journal.current
         if attempt.generation.manifest_id is None:
-            self._append(journal, attempt.generation.number, "manifest_found", {"comment_id": record.id})
+            journal = self._append(journal, attempt.generation.number, "manifest_found", {"comment_id": record.id})
+        if result.validity == "needs_clarification":
+            self._surface_clarification(journal)
         return result
+
+    def _surface_clarification(self, journal):
+        view, _ = self._verify_live(journal)
+        body = _clarification_notice(journal.current.manifest)
+        if _has_clarification_notice(view, body):
+            return
+        try:
+            self.port.append_comment(body)
+        except AmbiguousWrite:
+            # Reconcile the display-only comment by reading it, never by reposting in this run.
+            pass
+        live, _, _ = self._read()
+        require(_has_clarification_notice(live.snapshot, body), "could not confirm the clarification comment")

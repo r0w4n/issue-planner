@@ -6,7 +6,10 @@ import os
 import signal
 import sys
 
-from .contract import ContractError, SHA, digest, fields, require, strict_json, token, validate_proposal
+from .contract import (
+    MAX_COMMENT_BYTES, ContractError, SHA, canonical, digest, fields, require, strict_json, token,
+    validate_proposal,
+)
 from .exploration import visible_path
 from .github import environment_github
 from .protocol import Planner
@@ -38,6 +41,7 @@ def make_ticket(view, attempt, number, run):
         "generation": attempt.generation.number, "base": attempt.base,
         "readiness": attempt.readiness["evidence"], "revision": attempt.generation.revision,
         "requirements": attempt.generation.requirements, "sources": attempt.source,
+        "clarification_answers": list(view.clarification_answers),
     }
 
 
@@ -56,8 +60,12 @@ def confirm(github, owner, run, *, decision=None, initial=None):
             method = "clarification"
     result = validate(view)
     if decision is None and result.validity in ("valid", "needs_clarification"):
+        if result.validity == "needs_clarification":
+            planner.stage_and_publish(result.generation)
         print(f"Existing generation {result.generation}: {result.validity}; no inference")
         return None
+    require(len(canonical(view.clarification_answers)) <= MAX_COMMENT_BYTES,
+            "clarification answer context exceeds ticket size limit")
     evidence = digest([view.repository, view.parent, owner, run, requirements, view.revision, github.todo])
     readiness = {
         "owner": owner, "method": method, "decision": decision,
@@ -82,7 +90,7 @@ def confirm(github, owner, run, *, decision=None, initial=None):
 def checked_ticket(raw):
     ticket = strict_json(raw)
     fields(ticket, "issue", "run", "repository", "parent", "generation", "base", "readiness", "revision",
-           "requirements", "sources")
+           "requirements", "sources", "clarification_answers")
     token(ticket["base"], SHA)
     require(type(ticket["issue"]) is int and ticket["issue"] > 0, "invalid ticket parent number")
     require(type(ticket["generation"]) is int and ticket["generation"] > 0, "invalid ticket generation")

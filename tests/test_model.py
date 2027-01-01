@@ -404,7 +404,7 @@ class ExplorationTests(unittest.TestCase):
         CompletedStream.headers["content-type"] = "text/event-stream"
         provider = Mock(side_effect=lambda *_args, **_kwargs: CompletedStream(sse(terminal([]))))
         checkout = Mock(paths={"app.py"}, inspected={"app.py"}, bytes_read=0, calls=0)
-        def exhaust(model, _checkout, _source):
+        def exhaust(model, _checkout, _source, _clarification_answers):
             for _ in range(21):
                 model.call([])
         environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
@@ -570,6 +570,33 @@ class ExplorationTests(unittest.TestCase):
         self.assertEqual(checkout.calls, 1)
         self.assertIn("category=multiple-output path=$.output", stderr.getvalue())
         self.assertNotIn("secret draft", stderr.getvalue())
+
+    def test_analysis_sends_numbered_answers_with_their_original_questions(self):
+        source = requirements("Example", "- [ ] Keep the example working", answers=["1. Yes"])
+        context = [{"generation": 1, "questions": ["May results be saved?"], "answer_indexes": [0]}]
+        ticket = {"run": 100, "repository": "R", "parent": "P", "generation": 2, "sources": source,
+                  "clarification_answers": context}
+        proposal = {
+            "outcome": "no_split", "derived_criteria": [],
+            "coverage": {"owner-1": {"owner": "parent", "contributors": [], "evidence": "Verify the result"}},
+            "completion": {"integration_criterion": None},
+        }
+        model = Mock(calls=0, end=time.monotonic() + 20, input_used=0, output_used=0)
+        model.call.side_effect = [
+            [{"type": "function_call", "name": "read", "call_id": "a", "arguments": '{"path":"app.py"}'}],
+            [{"type": "message", "role": "assistant", "content": [
+                {"type": "output_text", "text": json.dumps(proposal)}]}],
+        ]
+        environment = {"GITHUB_RUN_ATTEMPT": "1", "GITHUB_RUN_ID": "100", "PLANNER_TICKET": "ticket",
+                       "PLANNER_CHECKOUT": str(self.path)}
+        with patch.dict(os.environ, environment), patch("issue_planner.analyse.checked_ticket", return_value=ticket), \
+                patch("issue_planner.analyse.GoModel", return_value=model), \
+                patch("issue_planner.analyse.emit") as emit, redirect_stdout(io.StringIO()):
+            self.assertEqual(analyse.main(), 0)
+        request = json.loads(model.call.call_args_list[0].args[0][0]["content"][0]["text"])
+        self.assertEqual(request["requirements"]["answers"], ["1. Yes"])
+        self.assertEqual(request["clarification_answers"], context)
+        self.assertEqual(emit.call_args.args[1]["outcome"], "no_split")
 
     def test_untrusted_field_name_is_never_logged(self):
         source = requirements("Example", "- [ ] Keep the example working")
