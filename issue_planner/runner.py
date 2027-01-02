@@ -142,7 +142,7 @@ def _dispatch_connected(github, parent, command, event, env, owner, todo, actor,
 
     if command == "recover":
         require(live.ready, "owner recovery requires a live open issue in the configured Todo status")
-        log_verdict(planner.stage_and_publish())
+        log_verdict(planner.stage_and_publish(recover=True))
         return
     run = positive(env.get("GITHUB_RUN_ID"), "run ID")
     decision = None

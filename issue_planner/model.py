@@ -42,7 +42,10 @@ keys. Do not repeat, generate or paraphrase the owner criteria in the output;
 the publisher preserves their exact text. For derived criteria add entries
 {"id":"derived-1","text":"candidate criterion"} to derived_criteria and include
 each ID in coverage. Leave derived_criteria empty if none are needed.
-Preserve scope, stated sequencing and exclusions. Each slice must be independently
+Preserve scope, stated sequencing and exclusions. Encode explicit delivery
+prerequisites as dependency edges. If the owner requires validation before a
+later phase, assign that acceptance and evidence to the prerequisite slice so
+the dependent slice waits for it. Each slice must be independently
 deliverable and executable once prerequisites land. Include tests with behaviour.
 Sequence overlapping work only where there is a real dependency. Prefer to proceed
 with reasonable assumptions, recording material assumptions explicitly in the

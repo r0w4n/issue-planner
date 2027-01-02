@@ -97,7 +97,8 @@ reusable workflow commit from the original attempt. Neither rerun establishes
 new readiness. A fresh owner `confirm` dispatch can record evidence while the
 issue remains in Todo; `inspect` checks existing records and observable
 invalidation. `recover` explicitly confirms the current Todo staging attempt
-and resumes its exact durable proposal. Manual dispatch in the production
+and resumes its durable proposal (or an explicit staged correction described
+below). Manual dispatch in the production
 caller on a non-default branch is rejected. Reconciliation is owner-dispatched;
 there is no scheduled sweep.
 The runner attempts a sanitised issue diagnostic for operational failures only
@@ -481,6 +482,57 @@ orphaned staged children for owner reconciliation; no cleanup adopts or deletes
 them. Before publication the publisher verifies the native hierarchy and graph
 and revalidates prerequisites after recording manifest intent. A change racing
 the final write is checked again by the consumer validator.
+
+Recovery uses recorded child and edge receipts instead of repeating completed
+writes. It verifies known child claims in a single complete repository scan
+and checks the final set again at publication, including edit history. The
+same fresh snapshot that confirms a write intent also revalidates its
+prerequisites before the mutation. Publication and recovery time limits stay
+bounded; a timeout before the next intent leaves a checkpoint for `recover`.
+An intent with an uncertain outcome still requires reconciliation.
+
+In the [Rudiment #880 run](https://github.com/r0w4n/Rudiment/actions/runs/53187243469),
+publication timed out after five child receipts and three dependency receipts,
+before manifest intent. The five-child deterministic comparison used 38 live
+snapshot reads and 12 repository identity scans, down from 48 and 20,
+respectively. A read-only replay of the real #880 stage completed recovery
+against a simulated publisher, reusing the five children and issuing no writes
+on a second recovery. Hosted publication of the corrected manifest still needs
+verification.
+
+### Correct a staged split before publication
+
+The owner may add dependencies between existing slices and add acceptance
+criteria requiring specified validation evidence. This is only available while
+the generation is current, every child creation has a durable receipt, and no
+manifest write has been attempted. The owner posts one fresh, unedited comment
+with `/planner repair-stage <generation>` on the first line and a JSON object
+on the remaining lines:
+
+```json
+{
+  "proposal": "<digest of the original staged proposal object>",
+  "dependencies": {
+    "dependent-slice": {"prerequisite-slice": "Why completion is required first"}
+  },
+  "validation": {
+    "prerequisite-slice": {
+      "criterion": "Verify the integrated outcome through real practice.",
+      "evidence": "Record the result before completing the prerequisite slice."
+    }
+  }
+}
+```
+
+Use the stage's slice keys and the SHA-256 canonical JSON digest of its
+`proposal` field (see [Manifest v1](#manifest-v1)). Either map may be empty, but
+at least one addition is required. Dispatch `recover` while the parent remains
+in Todo. The planner journals the correction with the owner's comment ID and
+then applies any missing native edges. It keeps the original staging record,
+child identities, and issue bodies intact. Added validation is assigned to the
+named slice in the manifest; a consumer must require that evidence before
+marking the prerequisite complete. Recovery reuses a journalled correction
+without more model calls, and does not change labels or admission.
 
 The GitHub adapter's API ceilings are defined in
 [`github.py`](issue_planner/github.py); oversized, partial or unprovable

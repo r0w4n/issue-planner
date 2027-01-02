@@ -327,15 +327,7 @@ class GitHub:
                 # later reply cannot affect the successor's requirements.
                 if closed is not None and position >= closed:
                     continue
-            require(row["created_at"] == row["updated_at"], "edited owner command requires a fresh comment")
-            comment_edits = self.graphql(
-                """query($id:ID!) { node(id:$id) { ... on IssueComment {
-                  lastEditedAt userContentEdits(first:1) { totalCount }
-                } } }""", {"id": row["node_id"]},
-            )["node"]
-            require(comment_edits is not None and comment_edits["lastEditedAt"] is None
-                    and comment_edits["userContentEdits"]["totalCount"] == 0,
-                    "edited owner command requires a fresh comment")
+            self._require_fresh_owner_command(row)
             if head in ("/planner hold", "/planner release"):
                 hold = head == "/planner hold"
                 continue
@@ -352,6 +344,32 @@ class GitHub:
         sources = requirements(parent["title"], parent["body"], amendments, answers)
         active = hold or history["closedByPullRequestsReferences"]["totalCount"] > 0
         return sources, digest(revisions), active, tuple(answer_context.values())
+
+    def _require_fresh_owner_command(self, row):
+        require(row["created_at"] == row["updated_at"], "edited owner command requires a fresh comment")
+        history = self.graphql(
+            """query($id:ID!) { node(id:$id) { ... on IssueComment {
+              lastEditedAt userContentEdits(first:1) { totalCount }
+            } } }""", {"id": row["node_id"]},
+        )["node"]
+        require(history is not None and history["lastEditedAt"] is None
+                and history["userContentEdits"]["totalCount"] == 0, "edited owner command requires a fresh comment")
+
+    def stage_correction(self, generation):
+        matching = []
+        for row in self.pages(f"{self.issue_path}/comments"):
+            command, _, body = row["body"].partition("\n")
+            if (command.removesuffix("\r") == f"/planner repair-stage {generation}"
+                    and (row["user"] or {}).get("id") == self.owner):
+                matching.append((row, body))
+        require(len(matching) <= 1, "multiple owner corrections for this stage")
+        if not matching:
+            return None
+        row, body = matching[0]
+        self._require_fresh_owner_command(row)
+        correction = strict_json(body)
+        fields(correction, "proposal", "dependencies", "validation")
+        return {**correction, "comment": row["node_id"]}
 
     def read(self):
         parent = self.request(self.issue_path)
@@ -430,7 +448,15 @@ class GitHub:
         return []
 
     def _scan_children(self, marker):
-        matches = []
+        return self._scan_child_markers([marker])[marker]
+
+    def find_child_claims(self, identities):
+        markers = {identity: f"{MARKER}child:{identity} -->" for identity in identities}
+        claims = self._scan_child_markers(markers.values())
+        return {identity: claims[marker] for identity, marker in markers.items()}
+
+    def _scan_child_markers(self, markers):
+        matches = {marker: [] for marker in markers}
         # Neither a creator-filtered listing nor native membership alone is a
         # complete recovery lookup. Merge complete repository and native reads;
         # the latter can expose a new child before the issue listing catches up.
@@ -442,7 +468,9 @@ class GitHub:
             if "pull_request" in row or (row["user"] or {}).get("id") != self.publisher["bot_id"]:
                 continue
             identifier = row["node_id"]
-            if marker not in (row["body"] or ""):
+            found = {marker for marker in matches if marker in (row["body"] or "")}
+            missing = matches.keys() - found
+            if missing:
                 raw = self.graphql(
                     f"query($id:ID!) {{ node(id:$id) {{ ... on Issue {{ {EDITS} }} }} }}",
                     {"id": identifier},
@@ -451,9 +479,11 @@ class GitHub:
                 edits = _nodes(raw["userContentEdits"])
                 require(all(edit["deletedAt"] is None and edit["diff"] is not None for edit in edits),
                         "possible staged child's edit history is obscured")
-                if not any(marker in edit["diff"] for edit in edits):
-                    continue
-            matches.append(self._as_issue(self._issue_node(identifier), row["user"]["id"]))
+                found.update(marker for marker in missing if any(marker in edit["diff"] for edit in edits))
+            if found:
+                issue = self._as_issue(self._issue_node(identifier), row["user"]["id"])
+                for marker in found:
+                    matches[marker].append(issue)
         return matches
 
     def add_dependency(self, issue, blocker):
